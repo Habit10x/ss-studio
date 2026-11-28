@@ -71,22 +71,30 @@ async function sendFile(req, res, file, mime, { range = false, headers = {} } = 
   stream.pipe(res);
 }
 
-/**
- * @param embedded  true = no listener of its own: the admin server hands it the requests whose Host header it owns
- *                  (single-port hosting such as Railway). The local render address is then render.internal:<port>,
- *                  which the headless Chromium maps to loopback (see renderer.js).
- */
 export const EMBEDDED_LOCAL_HOST = 'render.internal';
-export function createCompositionServer({ port, host = HOST, embedded = false } = {}) {
+
+/**
+ * @param embedded  true = no listener of its own: the admin server hands it the requests it owns
+ *                  (single-port hosting such as Railway). In host mode the local render address is render.internal:<port>,
+ *                  which the headless Chromium maps to loopback (see renderer.js).
+ * @param mode      'host' (default) = told apart from the app by hostname; 'path' = told apart by URL path, on the SAME
+ *                  origin as the app (no domain available). The preview iframe is then isolated only by its sandbox attribute.
+ * @param hostAllowed  path mode: which Host headers are acceptable (same set as the app)
+ */
+export function createCompositionServer({ port, host = HOST, embedded = false, mode = 'host', hostAllowed = () => true } = {}) {
   const sessions = new Map();
   const inflight = new Map();
   let csp = runnerCsp();
   let actualPort = port; // port 0 = pick a free one (used by the CLI and tests)
   // loopback names always work (the renderer and local users); the public render hostname only when configured
-  const localName = embedded ? EMBEDDED_LOCAL_HOST : '127.0.0.1';
-  const hostOk = (h) => (embedded
-    ? h === `${EMBEDDED_LOCAL_HOST}:${actualPort}`
-    : h === `127.0.0.1:${actualPort}` || h === `localhost:${actualPort}`) || (!!PUBLIC.composition && h === PUBLIC.composition.host);
+  const pathMode = embedded && mode === 'path';
+  const localName = embedded && !pathMode ? EMBEDDED_LOCAL_HOST : '127.0.0.1';
+  const hostOk = (h) => (pathMode
+    ? hostAllowed(h)
+    : (embedded
+      ? h === `${EMBEDDED_LOCAL_HOST}:${actualPort}`
+      : h === `127.0.0.1:${actualPort}` || h === `localhost:${actualPort}`) || (!!PUBLIC.composition && h === PUBLIC.composition.host));
+  const sessionPath = /^\/s\/[A-Za-z0-9-]{8,64}\//;
 
   const handle = async (req, res) => {
     try {
@@ -173,12 +181,18 @@ export function createCompositionServer({ port, host = HOST, embedded = false } 
     server, sessions, register, drop, handle, embedded,
     /** true when this Host header belongs to the composition origin (used by the embedded dispatcher) */
     owns: (hostHeader) => hostOk(hostHeader),
+    /** embedded dispatcher: does this request belong to the sandbox host (by hostname, or by path in path mode)? */
+    ownsRequest: (req) => {
+      if (!pathMode) return hostOk(req.headers.host);
+      const p = String(req.url || '').split('?')[0];
+      return Object.hasOwn(STATIC, p) || sessionPath.test(p);
+    },
     listen: () => (embedded ? Promise.resolve(actualPort) : new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, host, () => { actualPort = server.address().port; resolve(actualPort); }); })),
     close: () => new Promise((resolve) => { clearInterval(sweeper); if (!server) return resolve(); server.closeAllConnections?.(); server.close(resolve); }),
     // LOCAL address: what the headless renderer navigates to and what its request guard allows
     runnerUrl: (token, mode = 'export') => `http://${localName}:${actualPort}/runner.html?s=${token}&mode=${mode}`,
     // address the USER's browser loads the preview iframe from (the public render hostname when hosted)
-    publicRunnerUrl: (token, mode = 'preview') => `${PUBLIC.composition ? PUBLIC.composition.origin : `http://${localName}:${actualPort}`}/runner.html?s=${token}&mode=${mode}`,
+    publicRunnerUrl: (token, mode = 'preview') => `${pathMode && PUBLIC.admin ? PUBLIC.admin.origin : PUBLIC.composition ? PUBLIC.composition.origin : `http://${localName}:${actualPort}`}/runner.html?s=${token}&mode=${mode}`,
     get origin() { return `http://${localName}:${actualPort}`; },
     get port() { return actualPort; },
     reloadCsp: () => { csp = runnerCsp(); },

@@ -69,3 +69,4 @@ On Railway (one public port) see [RAILWAY.md](RAILWAY.md); it uses `SINGLE_PORT=
 | `COOKIE_SECURE` | `1` = always send the cookie as `Secure` (automatic when `PUBLIC_URL` is https) |
 | `CHROMIUM_NO_SANDBOX` | `1` = pass `--no-sandbox` to Chromium (needed in the container) |
 | `SINGLE_PORT` | `1` = serve the app and the template sandbox from one port, told apart by hostname (needs both public URLs) |
+| `SINGLE_ORIGIN` | `1` = no domain of your own: one address serves both; the preview is isolated by its sandboxed iframe only (needs `PUBLIC_URL`; Railway: automatic) |

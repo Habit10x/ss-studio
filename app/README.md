@@ -91,7 +91,7 @@ app/
 | `MAX_VIDEO_BYTES` | 2 GiB | upload / download cap |
 | `REMOTE_IMPORT` | `on` | `off` disables importing from URLs |
 | `STUDIO_PASSWORD` | unset | turns on the login (min. 8 characters); **required** whenever `BIND_HOST` is not loopback |
-| `BIND_HOST`, `PUBLIC_URL`, `COMPOSITION_PUBLIC_URL`, `TRUST_PROXY`, `COOKIE_SECURE`, `STUDIO_SESSION_HOURS`, `CHROMIUM_NO_SANDBOX`, `SINGLE_PORT` | see [`docs/DEPLOY.md`](docs/DEPLOY.md) and [`docs/RAILWAY.md`](docs/RAILWAY.md) | hosting behind HTTPS (`SINGLE_PORT=1` serves the app and the template sandbox from one port, told apart by hostname) |
+| `BIND_HOST`, `PUBLIC_URL`, `COMPOSITION_PUBLIC_URL`, `TRUST_PROXY`, `COOKIE_SECURE`, `STUDIO_SESSION_HOURS`, `CHROMIUM_NO_SANDBOX`, `SINGLE_PORT`, `SINGLE_ORIGIN` | see [`docs/DEPLOY.md`](docs/DEPLOY.md) and [`docs/RAILWAY.md`](docs/RAILWAY.md) | hosting behind HTTPS (`SINGLE_PORT=1`: one port, two hostnames; `SINGLE_ORIGIN=1`: one address, no domain needed, sandbox isolation by iframe only) |
 
 ## Template contract (short)
 

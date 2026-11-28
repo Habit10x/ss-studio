@@ -6,7 +6,7 @@ import fssync from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
 import { fileURLToPath } from 'node:url';
-import { DIRS, PORTS, HOST, IS_LOOPBACK_BIND, PUBLIC, AUTH, SINGLE_PORT, LIMITS, ENGINE_VERSION, BIN } from './config.js';
+import { DIRS, PORTS, HOST, IS_LOOPBACK_BIND, PUBLIC, AUTH, SINGLE_PORT, SINGLE_ORIGIN, LIMITS, ENGINE_VERSION, BIN } from './config.js';
 import * as auth from './auth.js';
 import { ApiError, RenderError } from './errors.js';
 import { uuid, dirSize, listDirs, readJson } from './store.js';
@@ -56,16 +56,24 @@ function readMultipart(req, { field = 'file', maxFileBytes = LIMITS.maxVideoByte
 const rmQuiet = (p) => (p ? fs.rm(p, { force: true }).catch(() => {}) : undefined);
 
 // ---------------------------------------------------------------- app
+/** Host headers the app answers to: loopback names, plus the public address when hosted. */
+function adminHosts() {
+  const hosts = new Set([`127.0.0.1:${PORTS.admin}`, `localhost:${PORTS.admin}`]);
+  if (PUBLIC.admin) hosts.add(PUBLIC.admin.host);
+  return hosts;
+}
+
 export function createApp() {
   const app = express();
   app.disable('x-powered-by');
   app.set('etag', false);
   if (PUBLIC.trustProxy) app.set('trust proxy', 1); // behind Caddy / nginx: req.ip is the real client
-  const hosts = new Set([`127.0.0.1:${PORTS.admin}`, `localhost:${PORTS.admin}`]);
+  const hosts = adminHosts();
   const origins = new Set([...hosts].map((h) => `http://${h}`));
   if (PUBLIC.admin) { hosts.add(PUBLIC.admin.host); origins.add(PUBLIC.admin.origin); }
   const compOrigins = [`http://127.0.0.1:${PORTS.composition}`, `http://localhost:${PORTS.composition}`];
   if (PUBLIC.composition) compOrigins.push(PUBLIC.composition.origin);
+  if (SINGLE_ORIGIN) compOrigins.push("'self'"); // the sandboxed preview iframe comes from the same origin
 
   // Liveness probe for Docker / Railway health checks. Registered before the Host check because platform probes send their
   // own Host header. Reveals nothing.
@@ -298,12 +306,17 @@ export function createApp() {
 // ---------------------------------------------------------------- startup
 export async function start() {
   if (!IS_LOOPBACK_BIND && !AUTH.password) throw new Error(`Refusing to listen on ${HOST} without a login. Set STUDIO_PASSWORD (at least 8 characters), or leave BIND_HOST unset to listen on this machine only.`);
+  if (SINGLE_ORIGIN && SINGLE_PORT) throw new Error('Choose one: SINGLE_ORIGIN=1 (no domain of your own, one address) or SINGLE_PORT=1 (two hostnames).');
+  if (SINGLE_ORIGIN && PUBLIC.composition) throw new Error('SINGLE_ORIGIN=1 serves the sandbox from the same address; do not set COMPOSITION_PUBLIC_URL.');
+  if (SINGLE_ORIGIN && !PUBLIC.admin) throw new Error('SINGLE_ORIGIN=1 needs PUBLIC_URL (your public https address). On Railway it is picked up from RAILWAY_PUBLIC_DOMAIN once you have generated a domain for the service.');
   if (SINGLE_PORT && !(PUBLIC.admin && PUBLIC.composition)) throw new Error('SINGLE_PORT=1 needs PUBLIC_URL and COMPOSITION_PUBLIC_URL (two hostnames that both point at this service).');
-  if (PUBLIC.admin && !PUBLIC.composition) throw new Error('PUBLIC_URL is set but COMPOSITION_PUBLIC_URL is not. Template code must run on its own separate address; set both.');
+  if (PUBLIC.admin && !PUBLIC.composition && !SINGLE_ORIGIN) throw new Error('PUBLIC_URL is set but COMPOSITION_PUBLIC_URL is not. Template code must run on its own separate address; set both.');
   if (PUBLIC.admin && PUBLIC.composition && PUBLIC.admin.origin === PUBLIC.composition.origin) throw new Error('PUBLIC_URL and COMPOSITION_PUBLIC_URL must be different origins (for example studio.example.com and render.example.com).');
   for (const d of [DIRS.data, DIRS.templates, DIRS.assets, DIRS.jobs, DIRS.batches, DIRS.outputs, DIRS.inputs]) await fs.mkdir(d, { recursive: true });
   await auth.initAuth();
-  const comp = createCompositionServer({ port: SINGLE_PORT ? PORTS.admin : PORTS.composition, embedded: SINGLE_PORT });
+  const embedded = SINGLE_PORT || SINGLE_ORIGIN;
+  const hostSet = adminHosts();
+  const comp = createCompositionServer({ port: embedded ? PORTS.admin : PORTS.composition, embedded, mode: SINGLE_ORIGIN ? 'path' : 'host', hostAllowed: (h) => hostSet.has(h) });
   runtime.comp = comp;
   try { await comp.listen(); } catch (e) { throw new Error(e.code === 'EADDRINUSE' ? `Port ${PORTS.composition} is already in use. Set COMPOSITION_PORT to another port.` : e.message); }
   // Listen FIRST, then seed: in single-port mode the renderer reaches its own sandbox host through this very listener,
@@ -311,7 +324,7 @@ export async function start() {
   const app = createApp();
   const server = await new Promise((resolve, reject) => {
     // single-port hosting: requests for the render hostname go to the sandbox host, everything else to the app
-    const s = SINGLE_PORT ? http.createServer((req, res) => (comp.owns(req.headers.host) ? comp.handle(req, res) : app(req, res))) : http.createServer(app);
+    const s = embedded ? http.createServer((req, res) => (comp.ownsRequest(req) ? comp.handle(req, res) : app(req, res))) : http.createServer(app);
     s.listen(PORTS.admin, HOST, () => resolve(s));
     s.once('error', (e) => reject(new Error(e.code === 'EADDRINUSE' ? `Port ${PORTS.admin} is already in use. Set PORT to another port.` : e.message)));
   });

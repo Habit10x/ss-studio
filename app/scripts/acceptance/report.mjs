@@ -10,7 +10,12 @@ import { BIN } from '../../src/config.js';
 
 const dir = path.join(APP, 'scripts', 'acceptance', 'results');
 const load = (f) => { try { return JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')); } catch { return null; } };
-const http = load('http-suites.json');
+// every http-*.json is one run of some suites; the newest result of each check wins, so single-suite re-runs refine the report
+const httpFiles = fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => /^http-.*.json$/.test(f) && !/.partial.json$/.test(f)) : [];
+const runs = httpFiles.map((f) => load(f)).filter(Boolean).sort((a, b) => a.at.localeCompare(b.at));
+const merged = new Map();
+for (const r of runs) for (const c of r.results) merged.set(`${c.id}|${c.name}`, { ...c, at: r.at });
+const http = runs.length ? { at: runs.at(-1).at, suites: [...new Set(runs.flatMap((r) => r.suites))], only: null, crashed: runs.find((r) => r.crashed)?.crashed || null, results: [...merged.values()] } : null;
 const gate = load('phase1-gate.json');
 const ui = load('ui-smoke.json');
 const skipUnit = process.argv.includes('--no-unit');

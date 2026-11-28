@@ -218,6 +218,63 @@ export async function auth({ test, notDone }) {
       } finally { await s3.stop(); try { fs.rmSync(dir3, { recursive: true, force: true }); } catch { /* temp */ } }
     });
 
+    await test('AUTH', 'single-origin hosting (no domain): sandbox served from the same address by path; template code inside the sandboxed preview cannot reach cookies, the parent page or the API; render works', async () => {
+      const dir4 = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-auth5-'));
+      const s4 = await startServer({ dir: dir4, port: 3170, compPort: 3171, env: { SINGLE_ORIGIN: '1', STUDIO_PASSWORD: PASSWORD, PUBLIC_URL: 'http://127.0.0.1:3170' } });
+      try {
+        const P = 3170;
+        const runner = await raw({ port: P, path: '/runner.html' });
+        assert(runner.status === 200 && /default-src 'none'/.test(runner.headers['content-security-policy']), 'the sandbox page is served, with its strict CSP, without a login');
+        const missing = await raw({ port: P, path: '/s/00000000-0000-0000-0000-000000000000/payload.json' });
+        assert(missing.status === 404 && /unknown session/.test(missing.text), 'session paths are answered by the sandbox host, not redirected to login');
+        eq((await raw({ port: P, path: '/shared/sanitize.js' })).status, 200, 'the two files the sandbox imports are open');
+        eq((await raw({ port: P, path: '/shared/params.js' })).status, 302, 'other shared code stays behind the login');
+        eq((await raw({ port: P, path: '/api/templates' })).status, 401, 'the API is not part of the open set');
+        eq((await raw({ port: P, path: '/app.js' })).status, 302, 'UI code needs a login');
+        eq((await raw({ port: P, path: '/runner.html', headers: { host: 'attacker.example' } })).status, 403, 'unknown Host refused on sandbox paths too');
+        const browser = await chromium.launch();
+        const page = await browser.newPage({ viewport: { width: 1400, height: 1000 } });
+        const problems = [];
+        page.on('console', (m) => { if ((m.type() === 'error' || m.type() === 'warning') && !/401|Blocked script execution|sandboxed|CORS policy|ERR_FAILED/i.test(m.text())) problems.push(m.text()); });
+        page.on('pageerror', (e) => problems.push(e.message));
+        let probe;
+        try {
+          await page.goto('http://127.0.0.1:3170/');
+          await page.waitForURL('**/login');
+          await page.locator('#pw').fill(PASSWORD);
+          await page.locator('#go').click();
+          await page.waitForSelector('.ws:not(.hidden) #tplList .item', { timeout: 30000 });
+          await page.locator('.ws:not(.hidden) #tplList .item', { hasText: 'T01' }).click();
+          await page.waitForFunction(() => document.querySelector('.ws:not(.hidden) .preview iframe')?.getAttribute('src')?.startsWith('http://127.0.0.1:3170/runner.html'), null, { timeout: 30000 });
+          assert((await page.locator('.ws:not(.hidden) .preview iframe').getAttribute('sandbox')) === 'allow-scripts', 'the iframe is sandboxed without same-origin access');
+          let text = '';
+          for (let i = 0; i < 40 && !/CHALLENGE/.test(text); i++) { text = await page.frameLocator('.ws:not(.hidden) .preview iframe').locator('#stage').innerText({ timeout: 15000 }).catch(() => ''); if (!/CHALLENGE/.test(text)) await sleep(300); }
+          assert(/CHALLENGE/.test(text), 'the preview renders from the same address');
+          // what template code could try from inside the sandbox
+          const frame = page.frames().find((f) => f.url().includes('/runner.html'));
+          probe = await frame.evaluate(async () => {
+            const out = {};
+            try { out.cookie = document.cookie === '' ? 'empty' : 'READABLE:' + document.cookie; } catch (e) { out.cookie = 'blocked:' + e.name; }
+            try { out.storage = typeof localStorage.length === 'number' ? 'READABLE' : 'none'; } catch (e) { out.storage = 'blocked:' + e.name; }
+            try { out.parent = 'READABLE:' + window.parent.document.title; } catch (e) { out.parent = 'blocked:' + e.name; }
+            try { const r = await fetch('/api/templates', { credentials: 'include' }); out.api = String(r.status); } catch (e) { out.api = 'blocked:' + e.name; }
+            try { const r = await fetch('/api/auth/logout', { method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json' }, body: '{}' }); out.logout = String(r.status); } catch (e) { out.logout = 'blocked:' + e.name; }
+            try { out.top = window.top.location.href ? 'READABLE' : 'none'; } catch (e) { out.top = 'blocked:' + e.name; }
+            return out;
+          });
+          assert(!/READABLE/.test(probe.cookie + probe.storage + probe.parent + probe.top), 'sandbox leaks: ' + JSON.stringify(probe));
+          assert(probe.api !== '200', 'the API must not answer the sandbox with data (got ' + probe.api + ')');
+          assert(probe.logout !== '200', 'the sandbox must not be able to log the user out (got ' + probe.logout + ')');
+          await page.locator('.ws:not(.hidden) button', { hasText: 'Edit as a new draft' }).click();
+          await page.waitForFunction(() => !document.querySelector('.ws:not(.hidden) textarea.code')?.hasAttribute('readonly'), null, { timeout: 10000 });
+          await page.locator('.ws:not(.hidden) button', { hasText: 'Render sample clip' }).click();
+          await page.waitForSelector('.modal video', { timeout: 150000 });
+        } finally { await browser.close(); }
+        assert(problems.length === 0, 'console problems: ' + problems.slice(0, 3).join(' | '));
+        return 'sandbox probes: ' + JSON.stringify(probe);
+      } finally { await s4.stop(); try { fs.rmSync(dir4, { recursive: true, force: true }); } catch { /* temp */ } }
+    });
+
     await test('AUTH', 'brute force: six wrong passwords lock the address out, even for the correct password', async () => {
       for (let i = 0; i < 6; i++) eq((await login('guess ' + i)).status, 401, `attempt ${i + 1}`);
       const r = await login(PASSWORD);
@@ -236,6 +293,9 @@ export async function auth({ test, notDone }) {
       ['password shorter than 8 characters', { STUDIO_PASSWORD: 'short' }, /at least 8 characters/],
       ['malformed PUBLIC_URL', { PUBLIC_URL: 'not a url', STUDIO_PASSWORD: PASSWORD }, /Invalid URL/],
       ['SINGLE_PORT without the two public URLs', { SINGLE_PORT: '1', STUDIO_PASSWORD: PASSWORD }, /SINGLE_PORT=1 needs/],
+      ['SINGLE_ORIGIN without PUBLIC_URL', { SINGLE_ORIGIN: '1', STUDIO_PASSWORD: PASSWORD }, /SINGLE_ORIGIN=1 needs PUBLIC_URL/],
+      ['SINGLE_ORIGIN together with SINGLE_PORT', { SINGLE_ORIGIN: '1', SINGLE_PORT: '1', STUDIO_PASSWORD: PASSWORD, PUBLIC_URL: 'https://x.example.com' }, /Choose one/],
+      ['SINGLE_ORIGIN with a separate render URL', { SINGLE_ORIGIN: '1', STUDIO_PASSWORD: PASSWORD, PUBLIC_URL: 'https://x.example.com', COMPOSITION_PUBLIC_URL: 'https://y.example.com' }, /do not set COMPOSITION_PUBLIC_URL/],
     ];
     for (const [label, env, rx] of cases) {
       const r = run(env);

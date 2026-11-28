@@ -40,8 +40,11 @@ export const PORTS = {
 // Optional hosted deployment. PUBLIC_URL is the https address of the Studio UI, COMPOSITION_PUBLIC_URL the
 // separate address (different origin) that runs template code. Both must be set together behind a reverse proxy.
 const urlOrNull = (v) => { try { return v ? new URL(v) : null; } catch { throw new Error(`Invalid URL in environment: ${v}`); } };
+// SINGLE_ORIGIN (no domain of your own): on Railway the generated address is picked up automatically
+export const SINGLE_ORIGIN = process.env.SINGLE_ORIGIN === '1';
+const railwayAddress = SINGLE_ORIGIN && process.env.RAILWAY_PUBLIC_DOMAIN ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}` : '';
 export const PUBLIC = {
-  admin: urlOrNull(process.env.PUBLIC_URL),
+  admin: urlOrNull(process.env.PUBLIC_URL || railwayAddress),
   composition: urlOrNull(process.env.COMPOSITION_PUBLIC_URL),
   trustProxy: process.env.TRUST_PROXY === '1',
 };

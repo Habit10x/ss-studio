@@ -34,6 +34,6 @@ const manual = results.filter((r) => r.status === 'manual').length;
 console.log(`\n${pass} passed, ${fail} failed, ${manual} manual/not automated${crashed ? ', SUITE CRASHED' : ''}`);
 fs.mkdirSync(path.join(APP, 'scripts', 'acceptance', 'results'), { recursive: true });
 const only = process.argv.find((a) => a.startsWith('--only='));
-fs.writeFileSync(path.join(APP, 'scripts', 'acceptance', 'results', only ? 'http-suites.partial.json' : 'http-suites.json'), JSON.stringify({ at: new Date().toISOString(), suites, only: only || null, crashed: crashed ? String(crashed.message) : null, results }, null, 2));
+fs.writeFileSync(path.join(APP, 'scripts', 'acceptance', 'results', `http-${suites.join('+')}${only ? '.partial' : ''}.json`), JSON.stringify({ at: new Date().toISOString(), suites, only: only || null, crashed: crashed ? String(crashed.message) : null, results }, null, 2));
 if (!fail && !crashed) { try { fs.rmSync(root, { recursive: true, force: true }); } catch { /* temp dir */ } } else console.log(`kept ${root} for inspection (server log: ${server.log})`);
 process.exit(fail || crashed ? 1 : 0);
