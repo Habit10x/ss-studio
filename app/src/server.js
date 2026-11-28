@@ -1,0 +1,292 @@
+// SpeakSharp Studio: local-first Express API + static UI. Binds to 127.0.0.1 only.
+import express from 'express';
+import Busboy from 'busboy';
+import fs from 'node:fs/promises';
+import fssync from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { DIRS, PORTS, HOST, LIMITS, ENGINE_VERSION, BIN } from './config.js';
+import { ApiError, RenderError } from './errors.js';
+import { uuid, dirSize, listDirs, readJson } from './store.js';
+import { createCompositionServer } from './composition-server.js';
+import { runtime } from './runtime.js';
+import { closeBrowser } from './renderer.js';
+import { killAllChildren } from './ffmpeg.js';
+import { safeDownload, extensionFor } from './netsafe.js';
+import { createAsset, getAsset, listAssets, requireAsset, assetFile, seedLibrary } from './library.js';
+import * as templates from './templates.js';
+import * as jobs from './jobs.js';
+import * as batch from './batch.js';
+import { writeZip, planZipParts } from './zip.js';
+import { engineInfo } from './compose.js';
+
+const ok = (res, data, status = 200) => res.status(status).json({ ok: true, data });
+const dataFrom = (req) => (req.body && typeof req.body === 'object' ? req.body : {});
+
+// ---------------------------------------------------------------- multipart
+function readMultipart(req, { field = 'file', maxFileBytes = LIMITS.maxVideoBytes } = {}) {
+  return new Promise((resolve, reject) => {
+    if (!/^multipart\/form-data/i.test(req.headers['content-type'] || '')) return reject(new ApiError(415, 'UNSUPPORTED_MEDIA_TYPE', 'Expected multipart/form-data'));
+    const bb = Busboy({ headers: req.headers, limits: { files: 1, fields: 40, fileSize: maxFileBytes, fieldSize: 200 * 1024 } });
+    const fields = {};
+    let file = null;
+    let tmp = null;
+    let done = false;
+    let writing = null;
+    const fail = (e) => { if (done) return; done = true; req.unpipe(bb); if (tmp) fs.rm(tmp, { force: true }).catch(() => {}); reject(e); };
+    bb.on('field', (n, v) => { fields[n] = v; });
+    bb.on('file', (name, stream, info) => {
+      if (name !== field) { stream.resume(); return; }
+      const dir = path.join(DIRS.data, 'tmp', 'uploads');
+      fssync.mkdirSync(dir, { recursive: true });
+      tmp = path.join(dir, `${uuid()}.part`);
+      const ws = fssync.createWriteStream(tmp);
+      stream.on('limit', () => { stream.unpipe(ws); ws.destroy(); fail(new ApiError(413, 'FILE_TOO_LARGE', `The upload is larger than the ${Math.round(maxFileBytes / 1048576)} MB limit`, { field: 'file' })); });
+      writing = new Promise((r) => ws.on('close', r));
+      stream.pipe(ws);
+      file = { path: tmp, filename: path.basename(String(info.filename || 'upload')), mimeType: info.mimeType };
+    });
+    bb.on('close', async () => { if (done) return; done = true; if (writing) await writing; resolve({ fields, file }); });
+    bb.on('error', (e) => fail(new ApiError(400, 'BAD_UPLOAD', `The upload could not be read: ${e.message}`)));
+    req.pipe(bb);
+  });
+}
+const rmQuiet = (p) => (p ? fs.rm(p, { force: true }).catch(() => {}) : undefined);
+
+// ---------------------------------------------------------------- app
+export function createApp() {
+  const app = express();
+  app.disable('x-powered-by');
+  app.set('etag', false);
+  const hosts = new Set([`${HOST}:${PORTS.admin}`, `localhost:${PORTS.admin}`]);
+  const origins = new Set([...hosts].map((h) => `http://${h}`));
+  const compOrigins = [`http://${HOST}:${PORTS.composition}`, `http://localhost:${PORTS.composition}`];
+
+  // Local only: refuse unknown Host headers (DNS rebinding) and cross-site mutations (CSRF).
+  app.use((req, res, next) => {
+    if (!hosts.has(req.headers.host)) return res.status(403).json({ ok: false, error: { code: 'FORBIDDEN_HOST', message: 'This server only answers on localhost' } });
+    if (!['GET', 'HEAD'].includes(req.method)) {
+      const origin = req.headers.origin;
+      const site = req.headers['sec-fetch-site'];
+      if (origin ? !origins.has(origin) : site && !['same-origin', 'none'].includes(site)) return res.status(403).json({ ok: false, error: { code: 'FORBIDDEN_ORIGIN', message: 'Cross-site requests are not allowed' } });
+    }
+    res.set({
+      'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY', 'Cross-Origin-Resource-Policy': 'same-origin',
+      'Content-Security-Policy': `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self'; connect-src 'self'; frame-src ${compOrigins.join(' ')}; object-src 'none'; base-uri 'none'; form-action 'self'`,
+    });
+    next();
+  });
+  app.use(express.json({ limit: '6mb' }));
+
+  // ---- meta
+  app.get('/api/health', async (req, res) => {
+    const info = await engineInfo();
+    ok(res, { engineVersion: ENGINE_VERSION, ...info, queue: jobs.queueStats(), remoteImport: LIMITS.remoteImport, compositionOrigin: runtime.comp.origin });
+  });
+
+  app.get('/api/storage', async (req, res) => {
+    let free = null;
+    try { const s = await fs.statfs(DIRS.data); free = Number(s.bavail) * Number(s.bsize); } catch { /* unsupported */ }
+    ok(res, { assets: await dirSize(DIRS.assets), jobs: await dirSize(DIRS.jobs), outputs: await dirSize(DIRS.outputs), templates: await dirSize(DIRS.templates), tmp: await dirSize(path.join(DIRS.data, 'tmp')), freeBytes: free, policy: 'Published templates, assets and finished outputs are never deleted automatically. Cleanup only removes temporary render files.' });
+  });
+  app.post('/api/storage/cleanup', async (req, res) => {
+    const active = new Set((await jobs.listJobs({ limit: 5000 })).filter((j) => ['queued', 'rendering'].includes(j.state)).map((j) => j.id));
+    let removed = 0;
+    for (const id of await listDirs(DIRS.jobs)) if (!active.has(id)) { await fs.rm(path.join(DIRS.jobs, id, 'work'), { recursive: true, force: true }); removed++; }
+    if (!active.size) await fs.rm(path.join(DIRS.data, 'tmp'), { recursive: true, force: true });
+    ok(res, { cleaned: removed, skippedActive: active.size });
+  });
+
+  app.get('/api/library', async (req, res) => {
+    const read = (f) => readJson(path.join(DIRS.seed, f), {});
+    const [manifest, recipes, assets] = await Promise.all([read('library_manifest.json'), read('recipes.json'), listAssets()]);
+    ok(res, { catalogues: manifest.catalogues || [], note: manifest.note, recipes, assets: assets.filter((a) => a.kind !== 'video' || !a.tags?.includes('batch')) });
+  });
+
+  // ---- templates
+  app.get('/api/templates', async (req, res) => ok(res, await templates.listTemplates()));
+  app.get('/api/published', async (req, res) => ok(res, await templates.listPublished()));
+  app.post('/api/templates', async (req, res) => ok(res, await templates.createTemplate(dataFrom(req)), 201));
+  app.get('/api/templates/:id', async (req, res) => ok(res, await templates.getTemplate(req.params.id)));
+  app.post('/api/templates/:id/draft', async (req, res) => ok(res, await templates.startDraft(req.params.id, dataFrom(req).fromVersion), 201));
+  app.put('/api/templates/:id/draft', async (req, res) => ok(res, await templates.saveDraft(req.params.id, dataFrom(req))));
+  app.delete('/api/templates/:id/draft', async (req, res) => ok(res, await templates.discardDraft(req.params.id)));
+  app.post('/api/templates/:id/publish-check', async (req, res) => ok(res, await templates.publishCheck(req.params.id)));
+  app.post('/api/templates/:id/publish', async (req, res) => ok(res, await templates.publish(req.params.id, dataFrom(req))));
+  app.post('/api/templates/:id/archive', async (req, res) => ok(res, await templates.setArchived(req.params.id, true)));
+  app.post('/api/templates/:id/unarchive', async (req, res) => ok(res, await templates.setArchived(req.params.id, false)));
+  app.get('/api/templates/:id/versions/:v', async (req, res) => ok(res, await templates.getVersion(req.params.id, req.params.v)));
+  app.get('/api/templates/:id/checks/:name', async (req, res) => {
+    const file = templates.checkImagePath(req.params.id, req.params.name.replace(/\.png$/, ''));
+    res.set('Cache-Control', 'no-store');
+    res.sendFile(file, (e) => { if (e && !res.headersSent) res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'No check image yet' } }); });
+  });
+
+  // ---- assets
+  app.get('/api/assets', async (req, res) => ok(res, await listAssets({ kind: req.query.kind ? String(req.query.kind) : undefined, q: req.query.q ? String(req.query.q) : undefined })));
+  app.post('/api/assets', async (req, res) => {
+    const { fields, file } = await readMultipart(req);
+    if (!file) throw new ApiError(400, 'NO_FILE', 'Choose a file to upload', { field: 'file' });
+    try {
+      const r = await createAsset(file.path, {
+        originalName: file.filename, kind: fields.kind, name: fields.name, tags: String(fields.tags || '').split(',').map((s) => s.trim()).filter(Boolean),
+        license: fields.license, sourceUrl: fields.sourceUrl, attribution: fields.attribution, allowedUse: fields.allowedUse, licenseText: fields.licenseText,
+        family: fields.family, weight: fields.weight, style: fields.style, dedupe: fields.dedupe === 'true',
+      });
+      ok(res, r, r.reused ? 200 : 201);
+    } catch (e) { await rmQuiet(file.path); throw e; }
+  });
+  app.post('/api/assets/import-url', async (req, res) => {
+    const b = dataFrom(req);
+    await fs.mkdir(path.join(DIRS.data, 'tmp'), { recursive: true });
+    const tmp = path.join(DIRS.data, 'tmp', `${uuid()}.part`);
+    try {
+      const dl = await safeDownload(String(b.url || ''), tmp, {});
+      const kind = b.kind || 'video';
+      const ext = extensionFor(b.url, dl.contentType);
+      const name = path.basename(new URL(b.url).pathname) || 'download';
+      const r = await createAsset(tmp, { originalName: path.extname(name) ? name : `${name}${ext}`, kind, name: b.name || name, tags: b.tags, license: b.license || (kind === 'video' ? 'Imported from a direct URL supplied by the operator' : ''), sourceUrl: dl.finalUrl, attribution: b.attribution, allowedUse: b.allowedUse, dedupe: true });
+      ok(res, r, r.reused ? 200 : 201);
+    } catch (e) { await rmQuiet(tmp); throw e; }
+  });
+  app.get('/api/assets/:id', async (req, res) => ok(res, await requireAsset(req.params.id)));
+  const sendAsset = async (req, res, proxy) => {
+    const a = await requireAsset(req.params.id);
+    let file = assetFile(a);
+    let mime = a.mime;
+    if (proxy && a.preview?.proxy) { file = path.join(path.dirname(file), a.preview.proxy); mime = 'video/mp4'; }
+    res.set({ 'Content-Type': mime, 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store' });
+    if (a.ext === '.svg') res.set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; sandbox");
+    res.sendFile(file);
+  };
+  app.get('/api/assets/:id/content', (req, res) => sendAsset(req, res, false));
+  app.get('/api/assets/:id/proxy', (req, res) => sendAsset(req, res, true));
+
+  // ---- previews
+  app.post('/api/preview', async (req, res) => ok(res, await jobs.createPreview(dataFrom(req))));
+  app.post('/api/preview/frame', async (req, res) => {
+    const r = await jobs.createPreviewFrame(dataFrom(req));
+    res.set({ 'Content-Type': 'image/png', 'Cache-Control': 'no-store', 'X-Studio-Warnings': encodeURIComponent(JSON.stringify(r.layoutWarnings.map((w) => w.message)).slice(0, 4000)), 'X-Studio-Frame': String(r.frame) });
+    res.send(r.png);
+  });
+
+  // ---- jobs
+  app.post('/api/jobs', async (req, res) => { const j = await jobs.createJob(dataFrom(req)); ok(res, j, 201); });
+  app.get('/api/jobs', async (req, res) => ok(res, await jobs.listJobs({ batchId: req.query.batchId ? String(req.query.batchId) : undefined, limit: Math.min(500, Number(req.query.limit) || 50) })));
+  app.get('/api/jobs/:id', async (req, res) => ok(res, await jobs.getJob(req.params.id)));
+  app.put('/api/jobs/:id', async (req, res) => ok(res, await jobs.updateDraftJob(req.params.id, dataFrom(req))));
+  app.post('/api/jobs/:id/render', async (req, res) => ok(res, await jobs.renderJob(req.params.id)));
+  app.post('/api/jobs/:id/cancel', async (req, res) => ok(res, await jobs.cancelJob(req.params.id)));
+  app.post('/api/jobs/:id/duplicate', async (req, res) => ok(res, await jobs.duplicateJob(req.params.id), 201));
+  app.get('/api/jobs/:id/output', async (req, res) => {
+    const { file, name } = await jobs.jobOutput(req.params.id);
+    res.set({ 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+    if (req.query.inline === '1') { res.type('video/mp4'); return res.sendFile(file); }
+    res.download(file, name);
+  });
+
+  // ---- batches
+  app.get('/api/batches/example.csv', (req, res) => { res.set({ 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="batch_example.csv"' }); res.send(batch.EXAMPLE_CSV); });
+  app.post('/api/batches/validate', async (req, res) => {
+    const { fields, file } = await readMultipart(req, { maxFileBytes: LIMITS.maxCsvBytes });
+    if (!file) throw new ApiError(400, 'NO_FILE', 'Choose a CSV or XLSX file', { field: 'file' });
+    try {
+      let mapping = {};
+      if (fields.mapping) { try { mapping = JSON.parse(fields.mapping); } catch { throw new ApiError(400, 'INVALID_JSON', 'mapping must be JSON', { field: 'mapping' }); } }
+      ok(res, await batch.validateBatch({ buffer: await fs.readFile(file.path), filename: file.filename, fallbackTemplateId: fields.fallbackTemplateId || undefined, mapping, presetJobId: fields.presetJobId || undefined }), 201);
+    } finally { await rmQuiet(file.path); }
+  });
+  app.post('/api/batches/render', async (req, res) => { const b = dataFrom(req); ok(res, await batch.renderBatch(String(b.batchId || ''), { rows: b.rows })); });
+  app.get('/api/batches', async (req, res) => ok(res, await batch.listBatches()));
+  app.get('/api/batches/:id', async (req, res) => {
+    const b = await batch.getBatch(req.params.id);
+    const outs = await batch.batchOutputs(req.params.id);
+    ok(res, { ...b, zipParts: outs.length ? planZipParts(outs).length : 0 });
+  });
+  app.post('/api/batches/:id/retry-failed', async (req, res) => ok(res, await batch.retryFailed(req.params.id)));
+  app.post('/api/batches/:id/cancel', async (req, res) => ok(res, await batch.cancelBatch(req.params.id)));
+  app.post('/api/batches/:id/preview', async (req, res) => {
+    const b = await batch.getBatch(req.params.id);
+    const row = b.rows.find((r) => r.row === Number(dataFrom(req).row));
+    if (!row) throw new ApiError(404, 'ROW_NOT_FOUND', 'No such row', { field: 'row' });
+    if (!row.data.sourceAssetId || !row.data.version) throw new ApiError(400, 'ROW_INVALID', 'This row has no usable template or video yet');
+    let overrides;
+    if (b.presetJobId) { const p = await jobs.getJob(b.presetJobId).catch(() => null); if (p && p.template.id === row.data.templateId && p.template.version === row.data.version) overrides = p.request.overrides; }
+    ok(res, await jobs.createPreview({ templateId: row.data.templateId, version: row.data.version, overrides, sourceAssetId: row.data.sourceAssetId, inputs: { number: row.data.number, hookHtml: row.data.hookHtml, challengeHtml: row.data.challengeHtml }, layers: [{ name: 'column', values: row.data.columnValues }, { name: 'override', values: row.data.overrideValues }] }));
+  });
+  app.get('/api/batches/:id/report', async (req, res) => {
+    const r = await batch.batchReport(req.params.id);
+    if (req.query.format === 'json') return ok(res, r.json);
+    res.set({ 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="batch-report.csv"' });
+    res.send(r.csv);
+  });
+  app.get('/api/batches/:id/zip', async (req, res) => {
+    const outs = await batch.batchOutputs(req.params.id);
+    if (!outs.length) throw new ApiError(409, 'NO_OUTPUT', 'No finished videos in this batch yet');
+    const parts = planZipParts(outs);
+    const part = Math.max(1, Number(req.query.part) || 1);
+    if (part > parts.length) throw new ApiError(404, 'NO_SUCH_PART', `This batch has ${parts.length} download part(s)`);
+    const entries = parts[part - 1].map((e) => ({ name: e.name, path: e.path, mtime: e.mtime }));
+    if (part === 1) entries.push({ name: 'batch-report.csv', data: Buffer.from((await batch.batchReport(req.params.id)).csv) });
+    res.set({ 'Content-Type': 'application/zip', 'Content-Disposition': `attachment; filename="batch-${req.params.id.slice(0, 8)}${parts.length > 1 ? `-part${part}` : ''}.zip"`, 'X-Zip-Parts': String(parts.length) });
+    await writeZip(res, entries);
+  });
+
+  // Nothing under /api may ever fall through to static files.
+  app.use('/api', (req, res) => res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `No such endpoint: ${req.method} ${req.path}` } }));
+  app.use(express.static(DIRS.public, { index: 'index.html', etag: false, setHeaders: (r) => r.set('Cache-Control', 'no-store') }));
+  app.use('/shared', express.static(DIRS.shared, { etag: false, setHeaders: (r) => r.set('Cache-Control', 'no-store') }));
+
+  // eslint-disable-next-line no-unused-vars
+  app.use((err, req, res, next) => {
+    if (res.headersSent) return res.destroy();
+    let status = 500;
+    let body = { code: 'INTERNAL', message: 'Something went wrong on the server. Check the server log.' };
+    if (err instanceof ApiError) { status = err.status; body = { code: err.code, message: err.message, field: err.field, row: err.row, details: err.details }; }
+    else if (err instanceof RenderError) { status = 422; body = { code: err.code, message: err.message }; }
+    else if (err?.type === 'entity.too.large') { status = 413; body = { code: 'PAYLOAD_TOO_LARGE', message: 'The request body is too large' }; }
+    else if (err instanceof SyntaxError && err.status === 400) { status = 400; body = { code: 'INVALID_JSON', message: 'The request body is not valid JSON' }; }
+    else console.error('[server]', req.method, req.path, err);
+    res.status(status).json({ ok: false, error: body });
+  });
+  return app;
+}
+
+// ---------------------------------------------------------------- startup
+export async function start() {
+  for (const d of [DIRS.data, DIRS.templates, DIRS.assets, DIRS.jobs, DIRS.batches, DIRS.outputs, DIRS.inputs]) await fs.mkdir(d, { recursive: true });
+  const comp = createCompositionServer({ port: PORTS.composition });
+  runtime.comp = comp;
+  try { await comp.listen(); } catch (e) { throw new Error(e.code === 'EADDRINUSE' ? `Port ${PORTS.composition} is already in use. Set COMPOSITION_PORT to another port.` : e.message); }
+  const seeded = await seedLibrary();
+  const created = await templates.seedTemplates();
+  const recovered = await jobs.recoverJobs();
+  const app = createApp();
+  const server = await new Promise((resolve, reject) => {
+    const s = app.listen(PORTS.admin, HOST, () => resolve(s));
+    s.once('error', (e) => reject(new Error(e.code === 'EADDRINUSE' ? `Port ${PORTS.admin} is already in use. Set PORT to another port.` : e.message)));
+  });
+  server.requestTimeout = 0;
+  server.headersTimeout = 60_000;
+  const stop = async () => {
+    server.closeAllConnections?.();
+    await new Promise((r) => server.close(r));
+    await comp.close();
+    killAllChildren();
+    await closeBrowser();
+  };
+  return { server, comp, stop, info: { url: `http://${HOST}:${PORTS.admin}`, seededAssets: seeded, createdTemplates: created, recoveredJobs: recovered, ffmpeg: BIN.ffmpeg } };
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  start().then(({ stop, info }) => {
+    console.log(`SpeakSharp Studio is running at ${info.url}`);
+    if (info.createdTemplates.length) console.log(`  first run: published starter templates ${info.createdTemplates.join(', ')}`);
+    if (info.recoveredJobs) console.log(`  re-queued ${info.recoveredJobs} job(s) interrupted by the last shutdown`);
+    console.log('  press Ctrl+C to stop');
+    let stopping = false;
+    const bye = async () => { if (stopping) return; stopping = true; console.log('\nshutting down...'); await stop().catch(() => {}); process.exit(0); };
+    process.on('SIGINT', bye);
+    process.on('SIGTERM', bye);
+  }).catch((e) => { console.error(`Could not start: ${e.message}`); process.exit(1); });
+}

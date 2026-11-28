@@ -1,0 +1,10 @@
+node_modules/
+data/
+outputs/
+# generated test media (npm run clips) and the working copies in inputs/
+samples/*.mp4
+samples/*.mp3
+samples/*.wav
+inputs/*.mp4
+scripts/acceptance/results/
+app/scripts/acceptance/last-results.json

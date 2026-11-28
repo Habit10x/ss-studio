@@ -1,0 +1,41 @@
+{
+  "name": "speaksharp-studio-app",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "SpeakSharp Studio: local-first creative compiler (HTML/CSS/JS -> Playwright frames -> FFmpeg MP4)",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "postinstall": "node scripts/vendor.mjs",
+    "clips": "node scripts/make-clips.mjs",
+    "smoke": "node scripts/smoke.mjs",
+    "spike": "node scripts/spike.mjs",
+    "seed-fonts": "node scripts/seed-fonts.mjs",
+    "test": "node --test --test-timeout=120000 \"test/*.test.js\"",
+    "acceptance": "node scripts/acceptance/run.mjs",
+    "acceptance:ui": "node scripts/acceptance/ui-smoke.mjs",
+    "acceptance:gate": "node scripts/acceptance/phase1-gate.mjs",
+    "report": "node scripts/acceptance/report.mjs",
+    "render": "node scripts/render-cli.mjs"
+  },
+  "dependencies": {
+    "animejs": "4.5.0",
+    "busboy": "1.6.0",
+    "csv-parse": "7.0.3",
+    "express": "5.3.0",
+    "ipaddr.js": "2.5.0",
+    "playwright": "1.65.1",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
+  },
+  "devDependencies": {
+    "@fontsource/anton": "5.3.0",
+    "@fontsource/dm-sans": "5.3.0",
+    "@fontsource/inter": "5.3.0",
+    "@fontsource/manrope": "5.3.0",
+    "lucide-static": "1.83.0",
+    "pngjs": "7.0.0"
+  }
+}

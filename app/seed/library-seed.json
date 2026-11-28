@@ -1,0 +1,256 @@
+{
+  "schemaVersion": 1,
+  "entries": [
+    {
+      "id": "font-inter-400",
+      "kind": "font",
+      "name": "Inter 400",
+      "family": "Inter",
+      "weight": 400,
+      "style": "normal",
+      "tags": [
+        "font",
+        "sans",
+        "latin"
+      ],
+      "file": "fonts/inter/inter-latin-400-normal.woff2",
+      "licenseFile": "fonts/inter/LICENSE.txt",
+      "sourceUrl": "https://fonts.google.com/specimen/Inter",
+      "license": "SIL Open Font License 1.1",
+      "attribution": "Copyright 2016 The Inter Project Authors (https://github.com/rsms/inter) Inter-Italic[opsz,wght].ttf: Copyright 2016 The Inter Project Authors (https://github.com/rsms/inter)",
+      "allowedUse": "Free for personal and commercial use, including text rendered into video. Do not sell the font files on their own."
+    },
+    {
+      "id": "font-inter-700",
+      "kind": "font",
+      "name": "Inter 700",
+      "family": "Inter",
+      "weight": 700,
+      "style": "normal",
+      "tags": [
+        "font",
+        "sans",
+        "latin"
+      ],
+      "file": "fonts/inter/inter-latin-700-normal.woff2",
+      "licenseFile": "fonts/inter/LICENSE.txt",
+      "sourceUrl": "https://fonts.google.com/specimen/Inter",
+      "license": "SIL Open Font License 1.1",
+      "attribution": "Copyright 2016 The Inter Project Authors (https://github.com/rsms/inter) Inter-Italic[opsz,wght].ttf: Copyright 2016 The Inter Project Authors (https://github.com/rsms/inter)",
+      "allowedUse": "Free for personal and commercial use, including text rendered into video. Do not sell the font files on their own."
+    },
+    {
+      "id": "font-inter-800",
+      "kind": "font",
+      "name": "Inter 800",
+      "family": "Inter",
+      "weight": 800,
+      "style": "normal",
+      "tags": [
+        "font",
+        "sans",
+        "latin"
+      ],
+      "file": "fonts/inter/inter-latin-800-normal.woff2",
+      "licenseFile": "fonts/inter/LICENSE.txt",
+      "sourceUrl": "https://fonts.google.com/specimen/Inter",
+      "license": "SIL Open Font License 1.1",
+      "attribution": "Copyright 2016 The Inter Project Authors (https://github.com/rsms/inter) Inter-Italic[opsz,wght].ttf: Copyright 2016 The Inter Project Authors (https://github.com/rsms/inter)",
+      "allowedUse": "Free for personal and commercial use, including text rendered into video. Do not sell the font files on their own."
+    },
+    {
+      "id": "font-manrope-400",
+      "kind": "font",
+      "name": "Manrope 400",
+      "family": "Manrope",
+      "weight": 400,
+      "style": "normal",
+      "tags": [
+        "font",
+        "sans",
+        "latin"
+      ],
+      "file": "fonts/manrope/manrope-latin-400-normal.woff2",
+      "licenseFile": "fonts/manrope/LICENSE.txt",
+      "sourceUrl": "https://fonts.google.com/specimen/Manrope",
+      "license": "SIL Open Font License 1.1",
+      "attribution": "Copyright 2019 The Manrope Project Authors (https://github.com/sharanda/manrope)",
+      "allowedUse": "Free for personal and commercial use, including text rendered into video. Do not sell the font files on their own."
+    },
+    {
+      "id": "font-manrope-700",
+      "kind": "font",
+      "name": "Manrope 700",
+      "family": "Manrope",
+      "weight": 700,
+      "style": "normal",
+      "tags": [
+        "font",
+        "sans",
+        "latin"
+      ],
+      "file": "fonts/manrope/manrope-latin-700-normal.woff2",
+      "licenseFile": "fonts/manrope/LICENSE.txt",
+      "sourceUrl": "https://fonts.google.com/specimen/Manrope",
+      "license": "SIL Open Font License 1.1",
+      "attribution": "Copyright 2019 The Manrope Project Authors (https://github.com/sharanda/manrope)",
+      "allowedUse": "Free for personal and commercial use, including text rendered into video. Do not sell the font files on their own."
+    },
+    {
+      "id": "font-manrope-800",
+      "kind": "font",
+      "name": "Manrope 800",
+      "family": "Manrope",
+      "weight": 800,
+      "style": "normal",
+      "tags": [
+        "font",
+        "sans",
+        "latin"
+      ],
+      "file": "fonts/manrope/manrope-latin-800-normal.woff2",
+      "licenseFile": "fonts/manrope/LICENSE.txt",
+      "sourceUrl": "https://fonts.google.com/specimen/Manrope",
+      "license": "SIL Open Font License 1.1",
+      "attribution": "Copyright 2019 The Manrope Project Authors (https://github.com/sharanda/manrope)",
+      "allowedUse": "Free for personal and commercial use, including text rendered into video. Do not sell the font files on their own."
+    },
+    {
+      "id": "font-dm-sans-400",
+      "kind": "font",
+      "name": "DM Sans 400",
+      "family": "DM Sans",
+      "weight": 400,
+      "style": "normal",
+      "tags": [
+        "font",
+        "sans",
+        "latin"
+      ],
+      "file": "fonts/dm-sans/dm-sans-latin-400-normal.woff2",
+      "licenseFile": "fonts/dm-sans/LICENSE.txt",
+      "sourceUrl": "https://fonts.google.com/specimen/DM+Sans",
+      "license": "SIL Open Font License 1.1",
+      "attribution": "Copyright 2014 The DM Sans Project Authors (https://github.com/googlefonts/dm-fonts) DMSans-Italic[opsz,wght].ttf: Copyright 2014 The DM Sans Project Authors (https://github.com/googlefonts/dm-fonts)",
+      "allowedUse": "Free for personal and commercial use, including text rendered into video. Do not sell the font files on their own."
+    },
+    {
+      "id": "font-dm-sans-700",
+      "kind": "font",
+      "name": "DM Sans 700",
+      "family": "DM Sans",
+      "weight": 700,
+      "style": "normal",
+      "tags": [
+        "font",
+        "sans",
+        "latin"
+      ],
+      "file": "fonts/dm-sans/dm-sans-latin-700-normal.woff2",
+      "licenseFile": "fonts/dm-sans/LICENSE.txt",
+      "sourceUrl": "https://fonts.google.com/specimen/DM+Sans",
+      "license": "SIL Open Font License 1.1",
+      "attribution": "Copyright 2014 The DM Sans Project Authors (https://github.com/googlefonts/dm-fonts) DMSans-Italic[opsz,wght].ttf: Copyright 2014 The DM Sans Project Authors (https://github.com/googlefonts/dm-fonts)",
+      "allowedUse": "Free for personal and commercial use, including text rendered into video. Do not sell the font files on their own."
+    },
+    {
+      "id": "font-anton-400",
+      "kind": "font",
+      "name": "Anton 400",
+      "family": "Anton",
+      "weight": 400,
+      "style": "normal",
+      "tags": [
+        "font",
+        "sans",
+        "latin"
+      ],
+      "file": "fonts/anton/anton-latin-400-normal.woff2",
+      "licenseFile": "fonts/anton/LICENSE.txt",
+      "sourceUrl": "https://fonts.google.com/specimen/Anton",
+      "license": "SIL Open Font License 1.1",
+      "attribution": "Copyright 2020 The Anton Project Authors (https://github.com/googlefonts/AntonFont.git)",
+      "allowedUse": "Free for personal and commercial use, including text rendered into video. Do not sell the font files on their own."
+    },
+    {
+      "id": "icon-pause",
+      "kind": "image",
+      "name": "Lucide pause",
+      "tags": [
+        "icon",
+        "lucide",
+        "pause"
+      ],
+      "file": "icons/pause.svg",
+      "licenseFile": "icons/LICENSE.txt",
+      "sourceUrl": "https://lucide.dev/icons/pause",
+      "license": "ISC",
+      "attribution": "Lucide Icons and Contributors",
+      "allowedUse": "Free for commercial use. Keep the ISC licence notice with redistributed copies."
+    },
+    {
+      "id": "icon-rewind",
+      "kind": "image",
+      "name": "Lucide rewind",
+      "tags": [
+        "icon",
+        "lucide",
+        "rewind"
+      ],
+      "file": "icons/rewind.svg",
+      "licenseFile": "icons/LICENSE.txt",
+      "sourceUrl": "https://lucide.dev/icons/rewind",
+      "license": "ISC",
+      "attribution": "Lucide Icons and Contributors",
+      "allowedUse": "Free for commercial use. Keep the ISC licence notice with redistributed copies."
+    },
+    {
+      "id": "icon-link",
+      "kind": "image",
+      "name": "Lucide link",
+      "tags": [
+        "icon",
+        "lucide",
+        "link"
+      ],
+      "file": "icons/link.svg",
+      "licenseFile": "icons/LICENSE.txt",
+      "sourceUrl": "https://lucide.dev/icons/link",
+      "license": "ISC",
+      "attribution": "Lucide Icons and Contributors",
+      "allowedUse": "Free for commercial use. Keep the ISC licence notice with redistributed copies."
+    },
+    {
+      "id": "icon-audio-lines",
+      "kind": "image",
+      "name": "Lucide audio-lines",
+      "tags": [
+        "icon",
+        "lucide",
+        "audio-lines"
+      ],
+      "file": "icons/audio-lines.svg",
+      "licenseFile": "icons/LICENSE.txt",
+      "sourceUrl": "https://lucide.dev/icons/audio-lines",
+      "license": "ISC",
+      "attribution": "Lucide Icons and Contributors",
+      "allowedUse": "Free for commercial use. Keep the ISC licence notice with redistributed copies."
+    },
+    {
+      "id": "icon-play",
+      "kind": "image",
+      "name": "Lucide play",
+      "tags": [
+        "icon",
+        "lucide",
+        "play"
+      ],
+      "file": "icons/play.svg",
+      "licenseFile": "icons/LICENSE.txt",
+      "sourceUrl": "https://lucide.dev/icons/play",
+      "license": "ISC",
+      "attribution": "Lucide Icons and Contributors",
+      "allowedUse": "Free for commercial use. Keep the ISC licence notice with redistributed copies."
+    }
+  ]
+}

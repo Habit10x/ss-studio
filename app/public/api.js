@@ -1,0 +1,57 @@
+// Fetch wrapper for the {ok, data, error} envelope.
+export class ApiError extends Error {
+  constructor(status, err) {
+    super(err?.message || `Request failed (${status})`);
+    this.status = status;
+    this.code = err?.code;
+    this.field = err?.field;
+    this.details = err?.details;
+  }
+}
+
+async function request(method, path, { body, form } = {}) {
+  const init = { method, headers: {} };
+  if (form) init.body = form;
+  else if (body !== undefined) { init.headers['content-type'] = 'application/json'; init.body = JSON.stringify(body); }
+  let res;
+  try { res = await fetch(path, init); } catch { throw new ApiError(0, { message: 'Cannot reach the Studio server. Is it still running?' }); }
+  return res;
+}
+
+export async function api(method, path, body) {
+  const res = await request(method, path, { body });
+  let json = null;
+  try { json = await res.json(); } catch { /* not json */ }
+  if (!res.ok || !json?.ok) throw new ApiError(res.status, json?.error);
+  return json.data;
+}
+export const get = (p) => api('GET', p);
+export const post = (p, b) => api('POST', p, b ?? {});
+export const put = (p, b) => api('PUT', p, b);
+export const del = (p) => api('DELETE', p);
+
+export async function upload(path, file, fields = {}) {
+  const form = new FormData();
+  for (const [k, v] of Object.entries(fields)) if (v !== undefined && v !== null) form.append(k, String(v));
+  form.append('file', file, file.name);
+  const res = await request('POST', path, { form });
+  let json = null;
+  try { json = await res.json(); } catch { /* not json */ }
+  if (!res.ok || !json?.ok) throw new ApiError(res.status, json?.error);
+  return json.data;
+}
+
+/** Exact export-pipeline frame: returns { url (blob), warnings[], frame }. */
+export async function previewFrame(body) {
+  const res = await request('POST', '/api/preview/frame', { body });
+  if (!res.ok) {
+    let json = null;
+    try { json = await res.json(); } catch { /* ignore */ }
+    throw new ApiError(res.status, json?.error);
+  }
+  let warnings = [];
+  try { warnings = JSON.parse(decodeURIComponent(res.headers.get('X-Studio-Warnings') || '[]')); } catch { /* ignore */ }
+  return { url: URL.createObjectURL(await res.blob()), warnings, frame: Number(res.headers.get('X-Studio-Frame')) };
+}
+
+export const errMsg = (e) => (e instanceof ApiError && e.details?.length ? `${e.message}` : e?.message || String(e));

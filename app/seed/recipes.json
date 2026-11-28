@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 1,
+  "note": "A small curated set of patterns built on the Anime.js v4 and Web Animations APIs, not an exhaustive preset library. Always create animations paused once in setup() and seek them in renderAt(t). Anime.js seeks in MILLISECONDS; t is in seconds.",
+  "docs": "https://animejs.com/documentation/",
+  "motion": [
+    {
+      "id": "shrink-ease-out", "name": "Shrink with ease-out", "tags": ["video", "transform", "waapi"],
+      "description": "Scale and shift the video into a rounded frame. This is what the T01 reveal uses.",
+      "demo": { "keyframes": [{ "transform": "translateY(0px) scale(1)", "borderRadius": "0px" }, { "transform": "translateY(60px) scale(0.8)", "borderRadius": "40px" }], "options": { "duration": 900, "easing": "cubic-bezier(.22,1,.36,1)" } },
+      "snippet": "// setup(ctx)\nmotion = el.animate([\n  { transform: 'translateY(0px) scale(1)', borderRadius: '0px' },\n  { transform: 'translateY(140px) scale(.8)', borderRadius: '40px' },\n], { duration: 600, fill: 'both', easing: 'cubic-bezier(.22,1,.36,1)' });\nmotion.pause();\n// renderAt(t, ctx)\nmotion.currentTime = Math.max(0, (t - revealAt) * 1000);"
+    },
+    {
+      "id": "spring", "name": "Spring", "tags": ["easing", "anime.js", "waapi"],
+      "description": "A damped spring. With Web Animations use a linear() easing; with Anime.js use spring().",
+      "demo": { "keyframes": [{ "transform": "scale(1)" }, { "transform": "scale(0.75)" }], "options": { "duration": 900, "easing": "linear(0, 0.009, 0.035 2.1%, 0.141 4.4%, 0.723 12.9%, 0.938 16.7%, 1.017 20.8%, 1.07 25.6%, 1.026 31.7%, 0.992 37.5%, 0.987 44%, 1)" } },
+      "snippet": "// Web Animations\nel.animate(frames, { duration: 900, fill: 'both',\n  easing: 'linear(0, 0.009, 0.035 2.1%, 0.141 4.4%, 0.723 12.9%, 0.938 16.7%, 1.017 20.8%, 1.07 25.6%, 1.026 31.7%, 0.992 37.5%, 0.987 44%, 1)' });\n\n// Anime.js v4\nimport { createTimeline, spring } from 'animejs';\nconst tl = createTimeline({ autoplay: false });\ntl.add(el, { scale: [1, 0.8], ease: spring({ bounce: 0.35 }) }, 0);\n// renderAt: tl.seek(t * 1000)"
+    },
+    {
+      "id": "fade", "name": "Fade in / out", "tags": ["opacity", "waapi"],
+      "description": "Opacity ramp. T01 fades the hook out in 150 ms.",
+      "demo": { "keyframes": [{ "opacity": 0 }, { "opacity": 1 }], "options": { "duration": 700, "easing": "ease-out" } },
+      "snippet": "hookMotion = hook.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 150, fill: 'both' });\nhookMotion.pause();\n// renderAt: hookMotion.currentTime = Math.max(0, (t - revealAt) * 1000);"
+    },
+    {
+      "id": "slide", "name": "Slide in", "tags": ["transform", "waapi"],
+      "description": "Move an element in from above while it fades in. T01 uses this for the challenge text.",
+      "demo": { "keyframes": [{ "opacity": 0, "transform": "translateY(-60px)" }, { "opacity": 1, "transform": "translateY(0px)" }], "options": { "duration": 700, "easing": "ease-out" } },
+      "snippet": "textMotion = task.animate([\n  { opacity: 0, transform: 'translateY(-30px)' },\n  { opacity: 1, transform: 'translateY(0px)' },\n], { duration: 450, fill: 'both', easing: 'ease-out' });\ntextMotion.pause();"
+    },
+    {
+      "id": "staggered-text", "name": "Staggered words", "tags": ["text", "anime.js"],
+      "description": "Reveal words one after another with Anime.js stagger(). Split the text yourself into <span> words first.",
+      "demo": { "stagger": true },
+      "snippet": "import { createTimeline, stagger } from 'animejs';\n// setup(ctx): wrap each word of the challenge in a <span>, then\ntl = createTimeline({ autoplay: false });\ntl.add(words, { opacity: [0, 1], y: [30, 0], duration: 500, delay: stagger(60), ease: 'outExpo' }, 0);\n// renderAt(t, ctx): tl.seek(t * 1000);   // milliseconds, always explicit"
+    }
+  ],
+  "typography": [
+    { "id": "bold-editorial", "name": "Bold editorial", "description": "Heavy, tight headline.", "sample": "Sell me this pen.", "css": "font-size: 72px; font-weight: 800; line-height: 1.1;" },
+    { "id": "highlighted-phrase", "name": "Highlighted phrase", "description": "Colour one phrase inside the hook or challenge. Only span/b/strong/em/br and colour/font styles survive.", "sample": "How would you <span style=\"color:#ffda45\">respond</span>?", "css": "<span style=\"color:#ffda45\">highlight</span>" },
+    { "id": "spaced-label", "name": "Spaced label", "description": "Small caps-style label like CHALLENGE #001.", "sample": "CHALLENGE #001", "css": "font-size: 38px; font-weight: 800; letter-spacing: 3px; color: var(--p-highlightColor, #ffda45);" },
+    { "id": "display-anton", "name": "Display (Anton)", "description": "Condensed display face. Import Anton from the Fonts tab first.", "sample": "YOUR TURN!", "css": "font-family: Anton, Impact, sans-serif; font-size: 120px; text-transform: uppercase;" }
+  ]
+}

@@ -1,0 +1,302 @@
+// Jobs: a job is an immutable code snapshot + inputs + resolved params + asset ids, plus state and logs.
+// Edits made for one job never touch the master template. States: draft -> queued -> rendering ->
+// completed | failed | cancelled. Rendering is done by a small worker pool (concurrency 1 by default).
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { DIRS, LIMITS } from './config.js';
+import { ApiError, CancelledError } from './errors.js';
+import { assertId, safeJoin, readJson, writeJsonAtomic, listDirs, updateJson, uuid, exists } from './store.js';
+import { runtime } from './runtime.js';
+import { assemble, assetHashes } from './compose.js';
+import { renderVideo, renderStills, registerPreviewSession } from './renderer.js';
+import { getTemplate, getVersion } from './templates.js';
+
+const jdir = (id) => safeJoin(DIRS.jobs, assertId(id, 'jobId'));
+const jobFile = (id) => path.join(jdir(id), 'job.json');
+const now = () => new Date().toISOString();
+const CODE_FILES = ['html', 'css', 'js', 'config'];
+
+// ---------------------------------------------------------------- template files for a job
+/** Master version files with job-only overrides applied (each override replaces one whole file). */
+export async function resolveTemplateFiles({ templateId, version, overrides, template, forNewJob = false }) {
+  if (template) return { files: { html: template.html, css: template.css, js: template.js, config: typeof template.config === 'string' ? template.config : JSON.stringify(template.config, null, 2) }, overridden: [], version: null, name: null };
+  const meta = await getTemplate(templateId);
+  if (forNewJob && meta.status === 'archived') throw new ApiError(409, 'TEMPLATE_ARCHIVED', `Template "${templateId}" is archived and cannot be used for new jobs`);
+  const v = version ?? meta.latestVersion;
+  if (!v) throw new ApiError(409, 'NOT_PUBLISHED', `Template "${templateId}" has no published version yet`);
+  const ver = await getVersion(templateId, v);
+  const files = { html: ver.html, css: ver.css, js: ver.js, config: ver.config };
+  const overridden = [];
+  for (const k of CODE_FILES) {
+    const o = overrides?.[k];
+    if (o === undefined || o === null) continue;
+    const s = typeof o === 'string' ? o : JSON.stringify(o, null, 2);
+    if (s.length > 400_000) throw new ApiError(400, 'INVALID_FIELD', `Override for ${k} is too large`, { field: `overrides.${k}` });
+    if (s !== files[k]) { files[k] = s; overridden.push(k); }
+  }
+  return { files, overridden, version: ver.version, name: ver.name };
+}
+
+function layersFromBody(body) {
+  if (body.layers) return body.layers;
+  const ui = { ...(body.params || {}) };
+  if (body.music !== undefined && body.music !== '') ui.musicId = body.music === null ? 'NONE' : body.music;
+  if (body.originalVolume !== undefined && body.originalVolume !== '') ui.originalVolume = body.originalVolume;
+  if (body.musicVolume !== undefined && body.musicVolume !== '') ui.musicVolume = body.musicVolume;
+  return [{ name: 'ui', values: ui }];
+}
+
+const safeName = (s) => String(s || '').replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40) || 'x';
+
+async function buildJobRecord(id, body, prev = null) {
+  // A "draft sample" renders the editor's unpublished files, but only ever at preview quality and only kept with the job:
+  // an unpublished draft can never produce a deliverable in outputs/.
+  const draftSample = !!body.template && !prev;
+  if (draftSample) await getTemplate(body.templateId);
+  const resolved = await resolveTemplateFiles({ templateId: body.templateId, version: body.version ? Number(body.version) : undefined, overrides: body.overrides, template: draftSample ? body.template : undefined, forNewJob: !prev && !draftSample });
+  const { files, overridden } = resolved;
+  const version = draftSample ? 0 : resolved.version;
+  const name = draftSample ? 'draft sample' : resolved.name;
+  const layers = layersFromBody(body);
+  const request = {
+    templateId: body.templateId, version, sourceAssetId: body.sourceAssetId || null,
+    inputs: { number: String(body.inputs?.number ?? ''), hookHtml: String(body.inputs?.hookHtml ?? ''), challengeHtml: String(body.inputs?.challengeHtml ?? '') },
+    layers, overrides: Object.fromEntries(overridden.map((k) => [k, files[k]])), quality: draftSample || body.quality === 'preview' ? 'preview' : 'final',
+    ...(body.params ? { params: body.params } : {}), ...(body.music !== undefined ? { music: body.music } : {}),
+  };
+  let validation;
+  let asm = null;
+  if (!request.sourceAssetId) {
+    validation = { ok: false, errors: [{ code: 'SOURCE_REQUIRED', field: 'source', message: 'Choose or upload a source video' }], warnings: [] };
+  } else {
+    asm = await assemble({ template: files, inputs: request.inputs, layers, sourceAssetId: request.sourceAssetId });
+    validation = { ok: asm.ok, errors: asm.errors, warnings: asm.warnings };
+  }
+  if (!validation.ok && !body.draft) throw new ApiError(400, 'VALIDATION_FAILED', validation.errors.map((e) => e.message).join('; '), { details: validation.errors });
+  return {
+    id, state: 'draft', createdAt: prev?.createdAt || now(), updatedAt: now(), startedAt: null, finishedAt: null,
+    batchId: body.batchId || prev?.batchId || null, row: body.row ?? prev?.row ?? null, attempt: body.attempt ?? prev?.attempt ?? 1,
+    label: body.label ? String(body.label).slice(0, 80) : prev?.label || null,
+    template: { id: body.templateId, version, name }, request,
+    snapshot: files, overriddenFiles: overridden,
+    resolved: asm?.ok ? { params: asm.params, sources: asm.sources, adjustments: asm.adjustments, inputs: asm.inputs } : null,
+    validation, assetHashes: asm?.ok ? assetHashes(asm) : {},
+    source: asm ? { assetId: asm.sourceAsset.id, name: asm.sourceAsset.name, width: asm.source.meta.width, height: asm.source.meta.height, duration: asm.source.meta.duration, hasAudio: asm.source.meta.hasAudio } : null,
+    output: null, progress: null, logs: [], error: null, cancelRequested: false,
+  };
+}
+
+export async function createJob(body) {
+  assertId(body.templateId, 'templateId');
+  const id = uuid();
+  const job = await buildJobRecord(id, body);
+  await writeJsonAtomic(jobFile(id), job);
+  return job;
+}
+
+export async function updateDraftJob(id, body) {
+  const cur = await readJson(jobFile(id), null);
+  if (!cur) throw new ApiError(404, 'JOB_NOT_FOUND', `Job "${id}" does not exist`);
+  if (cur.state !== 'draft') throw new ApiError(409, 'JOB_NOT_EDITABLE', `A ${cur.state} job cannot be edited. Duplicate it instead.`);
+  const job = await buildJobRecord(id, { ...body, templateId: body.templateId || cur.template.id }, cur);
+  await writeJsonAtomic(jobFile(id), job);
+  return job;
+}
+
+export async function duplicateJob(id) {
+  const cur = await getJob(id);
+  if (cur.template.version === 0) throw new ApiError(409, 'DRAFT_SAMPLE', 'A draft sample cannot be duplicated. Render a new sample from the template editor.');
+  const body = { templateId: cur.template.id, version: cur.template.version, sourceAssetId: cur.request.sourceAssetId, inputs: cur.request.inputs, layers: cur.request.layers, overrides: cur.request.overrides, quality: cur.request.quality, draft: true, label: cur.label ? `${cur.label} copy` : null };
+  return createJob(body);
+}
+
+// ---------------------------------------------------------------- live state
+const live = new Map(); // jobId -> { progress, logs, dirty }
+const MAX_LOGS = 400;
+
+export async function getJob(id) {
+  const job = await readJson(jobFile(id), null);
+  if (!job) throw new ApiError(404, 'JOB_NOT_FOUND', `Job "${id}" does not exist`);
+  const l = live.get(id);
+  if (l) { job.progress = l.progress; job.logs = l.logs.slice(-MAX_LOGS); }
+  return job;
+}
+
+export async function listJobs({ batchId, limit = 100 } = {}) {
+  const out = [];
+  for (const id of await listDirs(DIRS.jobs)) {
+    const j = await getJob(id).catch(() => null);
+    if (!j || (batchId && j.batchId !== batchId)) continue;
+    out.push(j);
+  }
+  out.sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
+  return out.slice(0, limit);
+}
+
+const patchJob = (id, fn) => updateJson(jobFile(id), (j) => { fn(j); j.updatedAt = now(); return j; });
+
+// ---------------------------------------------------------------- queue
+const waiting = [];
+const running = new Map(); // id -> AbortController
+
+function pump() {
+  while (running.size < LIMITS.renderConcurrency && waiting.length) {
+    const id = waiting.shift();
+    const ac = new AbortController();
+    running.set(id, ac);
+    runJob(id, ac.signal).catch(() => {}).finally(() => { running.delete(id); pump(); });
+  }
+}
+
+export async function renderJob(id) {
+  const job = await getJob(id);
+  if (!['draft', 'failed', 'cancelled'].includes(job.state)) throw new ApiError(409, 'JOB_NOT_RENDERABLE', `A ${job.state} job cannot be rendered again. Duplicate it to render another copy.`);
+  if (job.template.id && (await getTemplate(job.template.id)).status === 'archived') throw new ApiError(409, 'TEMPLATE_ARCHIVED', 'This template is archived');
+  // Validate again now: assets or the source may have changed since the draft was saved.
+  const asm = job.request.sourceAssetId ? await assemble({ template: job.snapshot, inputs: job.request.inputs, layers: job.request.layers, sourceAssetId: job.request.sourceAssetId }) : null;
+  if (!asm || !asm.ok) {
+    const errors = asm?.errors || [{ code: 'SOURCE_REQUIRED', field: 'source', message: 'Choose or upload a source video' }];
+    throw new ApiError(400, 'VALIDATION_FAILED', errors.map((e) => e.message).join('; '), { details: errors });
+  }
+  live.set(id, { progress: { phase: 'queued', frame: 0, total: 0 }, logs: [{ t: now(), level: 'info', msg: 'Queued' }] });
+  await patchJob(id, (j) => { j.state = 'queued'; j.error = null; j.cancelRequested = false; j.finishedAt = null; j.output = null; j.resolved = { params: asm.params, sources: asm.sources, adjustments: asm.adjustments, inputs: asm.inputs }; j.validation = { ok: true, errors: [], warnings: asm.warnings }; });
+  waiting.push(id);
+  pump();
+  return getJob(id);
+}
+
+export async function cancelJob(id) {
+  const job = await getJob(id);
+  if (!['queued', 'rendering'].includes(job.state)) throw new ApiError(409, 'JOB_NOT_CANCELLABLE', `A ${job.state} job cannot be cancelled`);
+  const wi = waiting.indexOf(id);
+  if (wi >= 0) {
+    waiting.splice(wi, 1);
+    live.delete(id);
+    await patchJob(id, (j) => { j.state = 'cancelled'; j.finishedAt = now(); j.logs = [...(j.logs || []), { t: now(), level: 'info', msg: 'Cancelled while queued' }]; });
+  } else if (running.has(id)) {
+    await patchJob(id, (j) => { j.cancelRequested = true; });
+    running.get(id).abort();
+  }
+  return getJob(id);
+}
+
+function outputNameFor(job) {
+  const base = `${safeName(job.template.id)}-${job.template.version ? `v${job.template.version}` : 'draft'}-${safeName(job.request.inputs.number)}-${job.id.slice(0, 8)}`;
+  return job.batchId ? `${job.batchId.slice(0, 8)}-r${job.row}-${base}.mp4` : `${base}.mp4`;
+}
+
+async function runJob(id, signal) {
+  let job = await readJson(jobFile(id), null);
+  if (!job || job.state === 'cancelled') return;
+  const state = live.get(id) || { progress: null, logs: [] };
+  live.set(id, state);
+  const log = (level, msg) => { state.logs.push({ t: now(), level, msg: String(msg).slice(0, 500) }); if (state.logs.length > MAX_LOGS) state.logs.shift(); };
+  state.progress = { phase: 'decode', frame: 0, total: 0 };
+  const flush = () => patchJob(id, (j) => { j.progress = state.progress; j.logs = state.logs.slice(-MAX_LOGS); }).catch(() => {});
+  await patchJob(id, (j) => { j.state = 'rendering'; j.startedAt = now(); });
+  const timer = setInterval(flush, 2000);
+  const workDir = path.join(jdir(id), 'work');
+  const t0 = Date.now();
+  try {
+    log('info', `Rendering ${job.template.id} v${job.template.version}${job.overriddenFiles.length ? ` with job-only overrides (${job.overriddenFiles.join(', ')})` : ''}`);
+    const asm = await assemble({ template: job.snapshot, inputs: job.request.inputs, layers: job.request.layers, sourceAssetId: job.request.sourceAssetId });
+    if (!asm.ok) throw Object.assign(new Error(asm.errors.map((e) => e.message).join('; ')), { code: 'VALIDATION_FAILED' });
+    for (const a of asm.adjustments) log('warn', `${a.key}: ${a.from} -> ${a.to} (${a.reason})`);
+    const quality = job.request.quality;
+    const filename = outputNameFor(job);
+    const outFile = quality === 'preview' ? path.join(jdir(id), 'preview.mp4') : path.join(DIRS.outputs, filename);
+    const result = await renderVideo({
+      template: asm.template, config: asm.config, inputs: asm.inputs, params: asm.params, source: asm.source, assets: asm.assets,
+      comp: runtime.comp, quality, outFile, workDir, signal, log, onProgress: (p) => { state.progress = p; },
+    });
+    log('info', `Done in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+    clearInterval(timer);
+    state.progress = { phase: 'done', frame: result.totalFrames, total: result.totalFrames };
+    await patchJob(id, (j) => {
+      j.state = 'completed'; j.finishedAt = now(); j.progress = state.progress; j.logs = state.logs.slice(-MAX_LOGS);
+      j.output = { quality, filename, kind: quality === 'preview' ? 'job' : 'outputs', info: result.info, layoutWarnings: result.layoutWarnings.map((w) => w.message), duration: result.duration, frames: result.totalFrames, renderMs: result.ms };
+    });
+  } catch (e) {
+    clearInterval(timer);
+    const cancelled = e instanceof CancelledError || signal.aborted;
+    log(cancelled ? 'info' : 'error', cancelled ? 'Cancelled' : `${e.code || 'ERROR'}: ${e.message}`);
+    await patchJob(id, (j) => {
+      j.state = cancelled ? 'cancelled' : 'failed'; j.finishedAt = now(); j.progress = state.progress; j.logs = state.logs.slice(-MAX_LOGS);
+      j.error = cancelled ? null : { code: e.code || 'RENDER_FAILED', message: e.message };
+    });
+  } finally {
+    clearInterval(timer);
+    live.delete(id);
+    await fs.rm(workDir, { recursive: true, force: true, maxRetries: 12, retryDelay: 250 }).catch(() => {});
+  }
+}
+
+export async function jobOutput(id) {
+  const job = await getJob(id);
+  if (job.state !== 'completed' || !job.output) throw new ApiError(409, 'NO_OUTPUT', `This job is ${job.state}; there is no output to download`);
+  const file = job.output.kind === 'job' ? path.join(jdir(id), 'preview.mp4') : path.join(DIRS.outputs, job.output.filename);
+  if (!(await exists(file))) throw new ApiError(404, 'OUTPUT_MISSING', 'The output file is no longer on disk');
+  return { file, name: job.output.filename };
+}
+
+/** After a restart: anything that was queued or rendering goes back into the queue (render is idempotent). */
+export async function recoverJobs() {
+  const ids = [];
+  for (const id of await listDirs(DIRS.jobs)) {
+    const j = await readJson(jobFile(id), null).catch(() => null);
+    if (j && ['queued', 'rendering'].includes(j.state)) ids.push(j);
+    await fs.rm(path.join(jdir(id), 'work'), { recursive: true, force: true }).catch(() => {});
+  }
+  ids.sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1));
+  for (const j of ids) {
+    if (j.cancelRequested) { await patchJob(j.id, (x) => { x.state = 'cancelled'; x.finishedAt = now(); }); continue; }
+    live.set(j.id, { progress: { phase: 'queued', frame: 0, total: 0 }, logs: [{ t: now(), level: 'warn', msg: 'Recovered after a restart; rendering again from the start' }] });
+    await patchJob(j.id, (x) => { x.state = 'queued'; });
+    waiting.push(j.id);
+  }
+  await fs.rm(path.join(DIRS.data, 'tmp'), { recursive: true, force: true }).catch(() => {});
+  pump();
+  return ids.length;
+}
+
+export const queueStats = () => ({ waiting: waiting.length, running: running.size, concurrency: LIMITS.renderConcurrency });
+
+export async function waitForJobs(ids, { timeoutMs = 30 * 60 * 1000, pollMs = 500 } = {}) {
+  const end = Date.now() + timeoutMs;
+  for (;;) {
+    const jobs = await Promise.all(ids.map((i) => getJob(i)));
+    if (jobs.every((j) => ['completed', 'failed', 'cancelled'].includes(j.state))) return jobs;
+    if (Date.now() > end) throw new Error('timed out waiting for jobs');
+    await new Promise((r) => setTimeout(r, pollMs));
+  }
+}
+
+// ---------------------------------------------------------------- previews (shared by both studios)
+async function previewAssembly(body) {
+  const { files } = await resolveTemplateFiles({ templateId: body.templateId, version: body.version ? Number(body.version) : undefined, overrides: body.overrides, template: body.template });
+  const layers = layersFromBody(body);
+  return assemble({ template: files, inputs: body.inputs || {}, layers, sourceAssetId: body.sourceAssetId, lenient: true });
+}
+
+/** Sandboxed live preview session. Returns validation problems instead of throwing so the editor can show them. */
+export async function createPreview(body) {
+  if (!body.sourceAssetId) throw new ApiError(400, 'SOURCE_REQUIRED', 'Choose a source video', { field: 'sourceAssetId' });
+  const asm = await previewAssembly(body);
+  if (!asm.ok) return { valid: false, errors: asm.errors, warnings: asm.warnings };
+  const s = registerPreviewSession({ template: asm.template, config: asm.config, inputs: asm.inputs, params: asm.params, source: asm.source, assets: asm.assets, comp: runtime.comp, previewFile: body.useOriginal ? asm.source.path : asm.previewFile });
+  return { valid: true, token: s.token, url: s.url, source: { duration: asm.source.meta.duration, width: asm.source.meta.width, height: asm.source.meta.height, hasAudio: asm.source.meta.hasAudio }, warnings: asm.warnings, effective: { params: asm.params, sources: asm.sources, adjustments: asm.adjustments } };
+}
+
+/** Exact export-pipeline still at time t (what the MP4 will contain). */
+export async function createPreviewFrame(body) {
+  if (!body.sourceAssetId) throw new ApiError(400, 'SOURCE_REQUIRED', 'Choose a source video', { field: 'sourceAssetId' });
+  const asm = await previewAssembly(body);
+  if (!asm.ok) throw new ApiError(400, 'VALIDATION_FAILED', asm.errors.map((e) => e.message).join('; '), { details: asm.errors });
+  const t = Number(body.t);
+  if (!Number.isFinite(t) || t < 0) throw new ApiError(400, 'INVALID_VALUE', 't must be a number of seconds >= 0', { field: 't' });
+  const work = path.join(DIRS.data, 'tmp', uuid());
+  try {
+    const r = await renderStills({ template: asm.template, config: asm.config, inputs: asm.inputs, params: asm.params, source: asm.source, assets: asm.assets, comp: runtime.comp, workDir: work, stills: [{ name: 'frame', t }] });
+    return { png: r.stills[0].png, layoutWarnings: r.stills[0].layoutWarnings, frame: r.stills[0].frame, t: r.stills[0].t };
+  } finally { await fs.rm(work, { recursive: true, force: true }).catch(() => {}); }
+}

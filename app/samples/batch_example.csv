@@ -1,0 +1,3 @@
+template_id,template_version,challenge_number,video_url,hook_html,challenge_html,music_id,params.revealTime,params.shrinkPercent,params.challengeTop,overrides_json
+T01,1,001,inputs/video1.mp4,Watch carefully,Sell me this pen.,NONE,5,20,120,"{""cornerRadius"":40}"
+T02,1,002,inputs/video2.mp4,,How would you respond?,NONE,,15,100,

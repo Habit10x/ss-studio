@@ -1,0 +1,22 @@
+/* Illustrative sample design (dark background, yellow accent): replaceable, not an approved brand system. */
+#stage { background: #101010; color: #fff; font-family: Inter, Arial, sans-serif; position: relative; overflow: hidden; width: 1080px; height: 1920px; }
+#video { position: absolute; inset: 0; overflow: hidden; transform-origin: center; }
+#video > * { width: 100%; height: 100%; object-fit: cover; }
+.ic { display: inline-block; width: 44px; height: 44px; background: currentColor; -webkit-mask: center / contain no-repeat; mask: center / contain no-repeat; flex: 0 0 auto; }
+.ic.big { width: 120px; height: 120px; }
+.ic.wave { width: 96px; height: 96px; margin: 26px 0 34px; }
+#hook { position: absolute; left: 60px; width: 960px; text-align: left; font-size: 74px; font-weight: 800; line-height: 1.08; text-shadow: 0 4px 22px rgba(0, 0, 0, .8); opacity: 0; }
+.label { position: absolute; left: 0; width: 1080px; display: flex; flex-direction: column; align-items: center; gap: 14px; opacity: 0; font-size: 46px; font-weight: 700; color: rgba(255, 255, 255, .9); text-shadow: 0 3px 18px rgba(0, 0, 0, .7); letter-spacing: 1px; }
+#pause { top: 640px; }
+#replay { top: 880px; font-size: 44px; font-weight: 800; letter-spacing: 3px; }
+#challenge { position: absolute; left: 60px; width: 960px; text-align: center; z-index: 2; opacity: 0; }
+#badge { display: inline-block; padding: 12px 34px; border: 4px solid transparent; border-radius: 999px; font-size: 38px; font-weight: 800; background: linear-gradient(#101010, #101010) padding-box, linear-gradient(90deg, #7b5cff, var(--p-highlightColor, #ffda45)) border-box; }
+#question { font-size: 62px; line-height: 1.12; margin: 22px 0 16px; font-weight: 800; }
+.w { display: inline-block; opacity: 0; }
+#linkRow { display: inline-flex; align-items: center; gap: 12px; font-size: 30px; font-weight: 600; color: rgba(255, 255, 255, .85); opacity: 0; }
+#linkRow .ic { width: 30px; height: 30px; }
+#cta { position: absolute; inset: 0; z-index: 3; opacity: 0; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; padding: 0 60px 190px; box-sizing: border-box; text-align: center; background: linear-gradient(to bottom, rgba(16, 16, 16, 0) 30%, rgba(16, 16, 16, .88) 72%); }
+#ctaBadge { padding: 10px 30px; border: 4px solid transparent; border-radius: 999px; font-size: 34px; font-weight: 800; margin-bottom: 22px; background: linear-gradient(rgba(16, 16, 16, .9), rgba(16, 16, 16, .9)) padding-box, linear-gradient(90deg, #7b5cff, var(--p-highlightColor, #ffda45)) border-box; }
+#ctaTitle { font-family: Anton, Impact, Inter, sans-serif; font-style: italic; font-size: 190px; line-height: .95; letter-spacing: 2px; text-transform: uppercase; color: var(--p-highlightColor, #ffda45); text-shadow: 0 8px 30px rgba(0, 0, 0, .55); }
+#ctaPill { display: flex; align-items: center; gap: 18px; background: #fff; color: #101010; border-radius: 999px; padding: 24px 46px; font-size: 36px; font-weight: 700; box-shadow: 0 10px 30px rgba(0, 0, 0, .35); }
+#ctaPill .ic { width: 40px; height: 40px; color: #e83e6c; }

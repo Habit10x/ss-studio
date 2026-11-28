@@ -1,0 +1,163 @@
+# SpeakSharp Studio: test report
+
+Generated 2026-11-28T15:04:01.506Z by `npm run report` from the result files in `scripts/acceptance/results/`.
+Every row below was produced by a script that actually ran. Anything that needs a person, another operating system or was not built is listed as **MANUAL / not verified** and is never counted as passed.
+
+## Environment
+
+| | |
+|---|---|
+| OS | Windows_NT 10.0.26300 x64 |
+| Node | v26.1.0 |
+| FFmpeg | ffmpeg version 9.0.1-full_build-www.gyan.dev |
+| Playwright / Chromium | 1.65.1 / 159.0.8154.6 (as launched by the smoke test) |
+
+## Summary
+
+| Area | Checks | Pass | Fail | Manual / not automated | |
+|---|---|---|---|---|---|
+| Unit tests (`npm test`) | 25 | 25 | 0 | 0 skipped | exit 0 |
+| Phase 1 engine gate | 17 | 17 | 0 | 0 | run 2026-11-28T14:47:30Z |
+| HTTP acceptance suites (core, media, batch, misc) | 45 | 42 | 0 | 3 | run 2026-11-28T15:00:35Z |
+| UI smoke (real browser) | 17 | 17 | 0 | 0 | run 2026-11-28T14:42:43Z |
+
+## Acceptance tests A01–A12 (PRD section 12)
+
+| ID | What it proves | Result | Checks |
+|---|---|---|---|
+| A01 | Template draft, edit all four files, upload sample, preview at 0 / reveal / end, publish v1; Video Studio lists only published | PASS | 3 |
+| A02 | Job isolation: two jobs differ, master stays 20 %, code override affects only job A, reset restores the snapshot | PASS | 2 |
+| A03 | T01 plays continuously through the shrink (no jump); blank hook hides; T02 challenge immediately; CTA length matches | PASS | 4 |
+| A04 | Scrub 5.3 → 0 → 5.3 gives the same pixels; two renders of identical input decode to identical frames | PASS | 4 |
+| A05 | Vertical, landscape, VFR, rotated, silent, short clip and long challenge; overflow / bad crop flagged; no stretching | PASS | 10 |
+| A06 | External audio, trim / loop, original mute, NONE, music volume 0, SFX timing, no clipping | PASS (automated) + MANUAL part open | 6 |
+| A07 | CSV rows: blank / default, zero, invalid JSON, missing asset, duplicate ids; good rows render; unique output names | PASS | 8 |
+| A08 | Missing-font warning, local asset import with licence record, recipe copy, no external network during render | PASS | 2 |
+| A09 | Invalid template cannot publish, draft cannot render as published, unsafe HTML sanitised, path traversal rejected | PASS | 4 |
+| A10 | Real MP4: 1080×1920, 30 fps, H.264 / AAC, playable, duration within one frame, job logs and download | PASS | 4 |
+| A11 | Preview and exported keyframes agree at 0, reveal ±1 frame, midpoint and CTA | PASS (automated) + MANUAL part open | 2 |
+| A12 | Install / run documented, limitations stated, unimplemented tests not marked passed | PASS | 1 |
+
+### Every recorded check
+
+| ID | Check | Result | Detail |
+|---|---|---|---|
+| A01 | blank draft -> edit all four files -> upload sample -> preview at 0 / reveal / end -> publish v1; Video Studio lists only published | PASS | template T04 v1, hash 2afd0fe312 |
+| A01 | editing a published template creates a draft from that version; publishing increments to v2 and v1 stays unchanged | PASS | v1 hash stable, archive hides from new jobs only |
+| A01 | Render sample from an unpublished draft: preview quality only, kept out of outputs/, labelled as a draft; broken drafts are refused | PASS | 7.3s, T11-draft-1-2019d159.mp4 |
+| A02 | job A shrink 15 %, job B 25 %, master stays 20 %; code override changes only A; reset restores the snapshot | PASS | A=15, B=25, master=20; bg A 10,37,64 vs B 16,16,16 |
+| A02 | reset to defaults: params with blank values inherit the template default; unknown / invalid overrides are rejected | PASS | reveal 5 -> 1.4 on a 2 s clip |
+| A03 | source frame index advances by exactly 1 per output frame through the shrink (no jump, no restart) | PASS | 145..175 |
+| A03 | blank hook hides the hook; the opening stage (video + frame) still shows | PASS |  |
+| A03 | T02 shows the challenge and the framed video from the first frame | PASS | frame 0 vs frame 90 differ only by video content |
+| A03 | CTA duration matches the parameter (CTA frames 60..119) | PASS | 120 frames |
+| A04 | scrub 5.3 -> 0 -> 5.3 gives byte-identical pixels | PASS | 343994 bytes |
+| A04 | frames at 0 and 5.3 really differ | PASS |  |
+| A04 | same frame in a second, fresh session is identical | PASS | differing pixels: 0 |
+| A04 | two renders of identical inputs decode to bit-identical frames | PASS | 120 frames |
+| A05 | a source without audio still produces an AAC track | PASS |  |
+| A05 | silent source + no music: explicit silent AAC track | PASS |  |
+| A05 | renders vertical: correct format, duration, no unintended stretch; problems flagged | PASS | portrait.mp4: 1080x1920, 450 frames |
+| A05 | renders landscape: correct format, duration, no unintended stretch; problems flagged | PASS | landscape.mp4: 1080x1920, 330 frames |
+| A05 | renders VFR: correct format, duration, no unintended stretch; problems flagged | PASS | vfr.mp4: 1080x1920, 329 frames |
+| A05 | renders rotated: correct format, duration, no unintended stretch; problems flagged | PASS | rotated.mp4: 1080x1920, 330 frames |
+| A05 | renders silent: correct format, duration, no unintended stretch; problems flagged | PASS | silent.mp4: 1080x1920, 270 frames |
+| A05 | renders short clip: correct format, duration, no unintended stretch; problems flagged | PASS | short.mp4: 1080x1920, 150 frames |
+| A05 | renders long challenge text: correct format, duration, no unintended stretch; problems flagged | PASS | short.mp4: 1080x1920, 150 frames |
+| A05 | a template that stretches the video (object-fit: fill) is flagged at the publish check | PASS | flagged |
+| A06 | original volume 0 + music volume 0 renders digital silence (AAC track still present) | PASS | max -91 dB |
+| A06 | music only is audible and does not clip | PASS | max -27.4 dB |
+| A06 | original + music at full volume + SFX stays below 0 dBFS (limiter) | PASS | max -14.3 dB |
+| A06 | no music (NONE): original audio only | PASS | max -15.7 dB |
+| A06 | upload music and SFX with licence records; trim / loop / fades / original mute / NONE / volume 0 / SFX timing; no clipping | PASS | SFX window, loop, vol 0, NONE, offset + fades, limiter |
+| A06 | listening test for audible artefacts (human ear) | MANUAL | Needs a person: levels and timing are measured automatically, but nobody has listened to the result |
+| A07 | CSV validation: blank / default, zero, bare paths, invalid JSON, missing asset, duplicate ids, traversal, unknown params, code in cells, unknown template / music | PASS | 4 valid, 11 invalid, codes: INVALID_JSON MISSING_ASSET DUPLICATE_ID PATH_TRAVERSAL UNKNOWN_PARAM INVALID_VALUE CHALLENGE_REQUIRED TEMPLATE_NOT_FOUND |
+| A07 | good rows render despite failures; output names are unique; no job is created for invalid rows | PASS | 4 videos: 1965e672-r2-T01-v1, 1965e672-r3-T02-v1, 1965e672-r4-T01-v1, 1965e672-r15-T01-v |
+| A07 | failure report (CSV + JSON) lists every bad row with its reason and neutralises formula-looking cells; ZIP contains each finished video plus the report | PASS | 5 entries, all CRCs verified |
+| A07 | XLSX: text cells keep leading zeros, number-formatted cells render as shown, formulas are never evaluated | PASS | text, number format and formulas behave |
+| A07 | column mapping: differently named headers map onto the standard fields; missing columns are explained | PASS | mapping works |
+| A07 | trusted job preset: code overrides apply only from a selected preset (same template version), never from cells | PASS | preset applied to row 2 only |
+| A07 | a row that fails at render time does not stop the others; retry-failed re-runs only that row | PASS | retried row 3 only (attempt 2) |
+| A07 | cancel stops a running batch; nothing is left rendering | PASS | cancelled |
+| A08 | font missing warning; local font import with licence record; template no longer warns once imported | PASS | warned, then clear |
+| A08 | no external network during render: template requests are blocked and reported; a normal render makes none | PASS | 1 request blocked (img-src blocked http://203.0.113.9/tracking.png), normal render clean |
+| A09 | invalid templates cannot publish (random, timers, fetch, syntax error, missing export, <script>) | PASS | 11 invalid templates refused |
+| A09 | a draft cannot render as published; archived / unknown templates and versions are refused | PASS | refused |
+| A09 | unsafe HTML in hook / challenge is sanitised; scripts and handlers never reach the render | PASS | sanitised |
+| A09 | path traversal, hostile ids, bad hosts / origins and bad uploads are rejected | PASS | asset id traversal:400 asset id dots:404 template id traversal:400 job id traversal:400 static traversal:404 static traversal 2:404 shared traversal:404 check image name:404 |
+| A10 | MP4 is 1080x1920, 30 fps, H.264 yuv420p + AAC 48 kHz stereo | PASS | 1080x1920 30/1 h264 / aac |
+| A10 | duration within one frame of source + CTA (2 s + 2 s) | PASS | 4.000 s |
+| A10 | ffprobe-verified output info is reported | PASS |  |
+| A10 | a real job renders a 1080x1920 30 fps H.264/AAC MP4; logs, progress and download work | PASS | T02-v1-010-dc83d73b.mp4, 14.9s render |
+| A11 | preview (sandboxed runner, video element) and exported frames agree at 0, reveal-1f, reveal, reveal+1f, midpoint and CTA | PASS | opening 8.7, reveal-1f 8.7, reveal 8.7, reveal+1f 8.3, midpoint 5.6/txt 0.00, CTA 0.0 |
+| A11 | human visual approval of exported MP4s before scaling | MANUAL | Requires a person to watch the MP4s (see outputs/ and the contact sheets); automated checks cannot judge taste |
+| A12 | documentation: install and run commands, sample input, limitations, and an honest list of what is not done | PASS | README + start.cmd + sample CSV |
+| P6-CANCEL | cancelling a rendering job kills the whole process tree, leaves no output or work files, and the server keeps working | PASS | stopped in 560 ms at frame ~22 |
+| P6-CONCURRENCY | RENDER_CONCURRENCY=2 renders two jobs at the same time; REMOTE_IMPORT=off disables URL import | PASS | peak 2 simultaneous renders |
+| P6-PREVIEW | low-resolution preview render: 360x640 H.264 + AAC with the same timing, kept out of outputs/, downloadable | PASS | 360x640, 11.1s render, 90 KB |
+| P6-QUEUE | a job cancelled while queued never starts | PASS | queue honours cancel |
+| P6-RECOVERY | after a hard crash mid-render the job is re-queued, completes, and finished work is untouched | PASS | crashed at frame ~25, recovered and completed |
+| P6-SEC | the server answers only on loopback, sends no CORS headers, and the composition origin is separate | PASS | not reachable on 10.21.74.137 |
+| P6-SEED | the three starter templates are published (T01 curiosity, T02 challenge-first, T03 freeze & rewind) and pass their own checks | PASS | T01 v1, T02 v1, T03 v1, T04 v2 |
+| P6-SSRF | remote URL import refuses private, loopback, link-local, metadata, odd-spelling, credentialed and non-http URLs | PASS | 21 refused (URL_NOT_ALLOWED, URL_INVALID) |
+| P6-STORAGE | storage report and cleanup only touch temporary files; outputs, assets and templates are never deleted | PASS | 59 MB assets, 59 MB outputs |
+| P6-T03 | T03 freeze / rewind: source frame mapping is exact (freeze holds, rewind runs backwards, replay resumes), validated by the engine | PASS | frames 42 45 45 45 30 15 45 59 |
+| P6-T03 | T03 renders end to end: original audio plays only in the normal-speed segments; CTA, music and SFX work | PASS | segments audible -20.8/-21 dB, silent -91/-91/-91 dB |
+| P6-XPLAT | cross-platform tests (macOS / Linux) | MANUAL | Only Windows 11 was available. Code avoids shell strings and uses platform branches (taskkill vs process groups) but was not run elsewhere |
+
+### UI smoke checks
+
+| Check | Result | Detail |
+|---|---|---|
+| Template Studio lists the starter templates | PASS | 3 templates |
+| published template opens read-only | PASS |  |
+| sandboxed preview renders the template (stage has text) | PASS | What would you say? \| CHALLENGE #027 \| How would you respond to this argument? |
+| "Exact frame" renders the real export frame | PASS |  |
+| draft autosaves | PASS |  |
+| "Render sample clip" renders the draft to a playable low-resolution MP4 | PASS |  |
+| Video Studio generates controls from the config | PASS | 9 controls (select, color, number...) |
+| no animation / font picker in the production form | PASS |  |
+| effective settings show the changed value and its source | PASS | Video shrink	15	your setting |
+| per-setting reset restores the default | PASS |  |
+| out-of-range value is refused with a message | PASS |  |
+| bulk validation: inputs/short.mp4 is found (ready), inputs/nope.mp4 is reported missing | PASS | 2 rows |
+| library Motion tab shows curated recipes with code snippets | PASS | 5 recipes |
+| library Fonts tab previews the imported fonts with their licence | PASS |  |
+| library Music tab warns about platform / commercial licensing | PASS |  |
+| library Images tab lists the Lucide icons | PASS |  |
+| no console errors, CSP violations or failed requests | PASS |  |
+
+## Not verified (needs a person, another machine, or was not built)
+
+* **Human visual approval of the exported MP4s.** The spec requires it before scaling. The automated checks cover format, timing, determinism, layout flags and levels, not taste. Contact sheets were looked at by the developer during the build, which is not an approval.
+* **Listening test of audio mixes.** Levels, windows and clipping are measured; nobody has listened.
+* **macOS / Linux.** Only Windows 11 was available.
+* **Large batches and very long videos** were not benchmarked beyond the sizes in the acceptance suites.
+* **Preview colour fidelity of the source video** is approximate (see Findings).
+
+## Findings while testing
+
+Real problems the tests exposed, now fixed (each has a regression test where practical):
+
+1. **Determinism race.** Without waiting two animation frames before each capture, ~30-45 % of renders in fresh browser contexts differed from the reference by ~3,240 pixels (max channel diff 36). Fixed in the engine; repeated renders are now byte-identical (A04).
+2. **Audio track shorter than the video.** With more than one audio branch an `aresample` placed before `apad` stopped the padding, so the audio of a T03 render ended at 6.0 s in a 9.0 s video. Found by the T03 audio-window check; fixed and covered by `test/audio-plan.test.js`.
+3. **Cross-drive output move failed** (`EXDEV`) when the temp folder and `outputs/` were on different drives. Output is now copied beside the destination and renamed atomically.
+4. **Static files could answer `/api/...` paths.** Static serving is now mounted after the API and its 404 handler.
+5. **Remote download size cap** reported a generic "connection interrupted" instead of the size error (a race between `abort` and our own refusal). Fixed with a regression test.
+6. **Batch paths** like `inputs/video1.mp4` (the form used in the supplied example CSV) were resolved against `inputs/` twice. Both `inputs/x.mp4` and `x.mp4` now work, still confined to that folder.
+7. **Template network attempts were blocked by the CSP but not reported.** The runner now collects CSP violations and the publish check / job log report them (query strings removed).
+8. **Dependency audit:** `archiver` (and its `glob` / `minimatch` chain) had moderate advisories in every available version, so it was dropped for a small dependency-free ZIP writer; `npm audit` reports 0 vulnerabilities.
+
+Measured limitation: in the preview-vs-export comparison (A11) every pixel the template draws is identical (mean diff 0.00 in the text area), but pixels from the source video differ by about 5-9 / 255 on the saturated test pattern. The likely cause is that Chromium's video decoder and FFmpeg interpret an untagged colour matrix differently; this was not isolated further. The export is authoritative.
+
+## Reproduce
+
+```bat
+cd app
+npm ci && npx playwright install chromium && npm run clips
+npm test
+npm run acceptance:gate
+npm run acceptance      rem ~30 minutes, renders real videos
+npm run acceptance:ui
+npm run report
+```

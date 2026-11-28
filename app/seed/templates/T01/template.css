@@ -1,0 +1,12 @@
+/* Illustrative sample design (dark background, yellow accent): replaceable, not an approved brand system. */
+#stage { background: #101010; color: white; font-family: Inter, Arial, sans-serif; position: relative; overflow: hidden; width: 1080px; height: 1920px; }
+#video { position: absolute; inset: 0; overflow: hidden; transform-origin: center; }
+#video > * { width: 100%; height: 100%; object-fit: cover; }
+#hook, #challenge { position: absolute; left: 60px; width: 960px; text-align: center; }
+#hook { font-size: 72px; font-weight: 800; text-shadow: 0 4px 20px black; }
+#challenge { z-index: 2; }
+#number, #ctaNumber { color: var(--p-highlightColor, #ffda45); font-size: 38px; font-weight: 800; letter-spacing: 3px; }
+h1 { font-size: 72px; line-height: 1.1; margin: 24px 0; }
+#cta { position: absolute; inset: 0; background: #101010; display: flex; flex-direction: column; justify-content: center; align-items: center; text-align: center; z-index: 3; padding: 70px; box-sizing: border-box; }
+#cta strong { font-size: 66px; color: var(--p-highlightColor, #ffda45); }
+#cta p { font-size: 42px; color: #bbb; }

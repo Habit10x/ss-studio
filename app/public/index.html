@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SpeakSharp Studio</title>
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<header>
+  <b class="brand">SpeakSharp <span class="muted">/ Studio</span></b>
+  <button id="navT" class="active">Template Studio</button>
+  <button id="navV">Video Studio</button>
+  <button id="libBtn">Shared library &#8599;</button>
+  <small id="health" class="muted">connecting...</small>
+</header>
+<main id="main"></main>
+<div id="libraryHost" class="hidden" role="dialog" aria-label="Shared library"></div>
+<div id="toasts" aria-live="polite"></div>
+<script type="module" src="/app.js"></script>
+</body>
+</html>

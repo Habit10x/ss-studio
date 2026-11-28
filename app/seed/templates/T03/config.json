@@ -1,0 +1,53 @@
+{
+  "id": "T03",
+  "name": "Freeze & rewind",
+  "schemaVersion": 1,
+  "defaults": {
+    "freezeAt": 2,
+    "freezeDuration": 1,
+    "challengeIn": 1,
+    "rewindSeconds": 1,
+    "rewindDuration": 1,
+    "shrinkPercent": 30,
+    "videoY": 200,
+    "challengeTop": 90,
+    "cornerRadius": 36,
+    "blurPx": 14,
+    "ctaDuration": 3,
+    "hookPosition": "top",
+    "freezeLabel": "Freeze for a moment...",
+    "replayLabel": "REPLAYING...",
+    "ctaTitle": "YOUR TURN!",
+    "ctaLink": "See others responses -> Link in bio",
+    "originalVolume": 1,
+    "musicVolume": 0.15,
+    "musicId": null,
+    "sfxId": null
+  },
+  "editableParameters": [
+    { "key": "freezeAt", "label": "Freeze at (clip time)", "type": "number", "default": 2, "min": 0.5, "max": 30, "step": 0.1, "unit": "s" },
+    { "key": "freezeDuration", "label": "Freeze length", "type": "number", "default": 1, "min": 0.3, "max": 3, "step": 0.1, "unit": "s" },
+    { "key": "challengeIn", "label": "Challenge intro length", "type": "number", "default": 1, "min": 0.4, "max": 3, "step": 0.1, "unit": "s" },
+    { "key": "rewindSeconds", "label": "Rewind distance", "type": "number", "default": 1, "min": 0.3, "max": 3, "step": 0.1, "unit": "s" },
+    { "key": "rewindDuration", "label": "Rewind length", "type": "number", "default": 1, "min": 0.4, "max": 2, "step": 0.1, "unit": "s" },
+    { "key": "shrinkPercent", "label": "Video shrink", "type": "number", "default": 30, "min": 0, "max": 45, "step": 1, "unit": "%" },
+    { "key": "videoY", "label": "Video Y offset", "type": "number", "default": 200, "min": -300, "max": 400, "step": 10, "unit": "px" },
+    { "key": "challengeTop", "label": "Challenge top", "type": "number", "default": 90, "min": 0, "max": 400, "step": 10, "unit": "px" },
+    { "key": "cornerRadius", "label": "Corner radius", "type": "number", "default": 36, "min": 0, "max": 100, "step": 1, "unit": "px" },
+    { "key": "blurPx", "label": "Freeze blur", "type": "number", "default": 14, "min": 0, "max": 30, "step": 1, "unit": "px" },
+    { "key": "ctaDuration", "label": "CTA seconds", "type": "number", "default": 3, "min": 1, "max": 6, "step": 0.1, "unit": "s" },
+    { "key": "hookPosition", "label": "Hook position", "type": "select", "default": "top", "options": ["top", "center", "bottom"] },
+    { "key": "highlightColor", "label": "Highlight colour", "type": "color", "default": "#ffda45" },
+    { "key": "freezeLabel", "label": "Freeze label", "type": "text", "default": "Freeze for a moment...", "maxLength": 40 },
+    { "key": "replayLabel", "label": "Rewind label", "type": "text", "default": "REPLAYING...", "maxLength": 30 },
+    { "key": "ctaTitle", "label": "CTA title", "type": "text", "default": "YOUR TURN!", "maxLength": 24 },
+    { "key": "ctaLink", "label": "CTA link line", "type": "text", "default": "See others responses -> Link in bio", "maxLength": 60 },
+    { "key": "musicVolume", "label": "Music volume", "type": "number", "default": 0.15, "min": 0, "max": 1, "step": 0.05 },
+    { "key": "originalVolume", "label": "Original volume", "type": "number", "default": 1, "min": 0, "max": 1, "step": 0.05 }
+  ],
+  "requiredAssets": ["icon-pause", "icon-rewind", "icon-link", "icon-audio-lines"],
+  "fonts": ["Inter", "Anton"],
+  "layoutChecks": [
+    { "a": "#challenge", "b": "#video", "at": "settled", "label": "The challenge text runs into the video" }
+  ]
+}
