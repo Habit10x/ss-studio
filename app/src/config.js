@@ -28,11 +28,37 @@ export const BIN = {
 
 export const VIDEO = { width: 1080, height: 1920, fps: 30, crf: 20, previewWidth: 360, previewHeight: 640 };
 
-export const HOST = '127.0.0.1';
+// Where the servers listen. Default is this machine only. A non-loopback BIND_HOST (for example 0.0.0.0 inside
+// Docker) is refused at startup unless STUDIO_PASSWORD is set (see server.js).
+export const HOST = process.env.BIND_HOST || '127.0.0.1';
+export const IS_LOOPBACK_BIND = ['127.0.0.1', 'localhost', '::1'].includes(HOST);
 export const PORTS = {
   admin: Number(process.env.PORT || 3000),
   composition: Number(process.env.COMPOSITION_PORT || 3001),
 };
+
+// Optional hosted deployment. PUBLIC_URL is the https address of the Studio UI, COMPOSITION_PUBLIC_URL the
+// separate address (different origin) that runs template code. Both must be set together behind a reverse proxy.
+const urlOrNull = (v) => { try { return v ? new URL(v) : null; } catch { throw new Error(`Invalid URL in environment: ${v}`); } };
+export const PUBLIC = {
+  admin: urlOrNull(process.env.PUBLIC_URL),
+  composition: urlOrNull(process.env.COMPOSITION_PUBLIC_URL),
+  trustProxy: process.env.TRUST_PROXY === '1',
+};
+
+export const AUTH = {
+  password: process.env.STUDIO_PASSWORD || '',
+  sessionHours: Math.max(1, Number(process.env.STUDIO_SESSION_HOURS || 12)),
+  secureCookie: process.env.COOKIE_SECURE === '1' || PUBLIC.admin?.protocol === 'https:',
+};
+
+// One public port for both the app and the template sandbox (Railway and similar hosts): the composition origin is
+// served by the same process and told apart by its hostname. Requires PUBLIC_URL and COMPOSITION_PUBLIC_URL.
+export const SINGLE_PORT = process.env.SINGLE_PORT === '1';
+
+// Chromium inside Docker usually cannot create its own sandbox as a non-root user. Template code is trusted
+// operator code either way (see README), so this is an accepted trade-off that must be switched on explicitly.
+export const CHROMIUM_NO_SANDBOX = process.env.CHROMIUM_NO_SANDBOX === '1';
 
 export const LIMITS = {
   maxVideoBytes: Number(process.env.MAX_VIDEO_BYTES || 2 * 1024 ** 3),

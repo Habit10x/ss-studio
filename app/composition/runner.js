@@ -127,6 +127,8 @@ async function boot() {
   info = { duration: totalDuration, totalFrames, audioEvents, segments, checkpoints, warnings, hasSourceSegments: typeof mod.getSourceSegments === 'function' };
   fit();
   addEventListener('resize', fit);
+  // draw time 0 before announcing ready, so a template's default state (for example a visible CTA) never flashes
+  if (mode === 'preview') await mod.renderAt(0, ctx);
   return info;
 }
 

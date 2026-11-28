@@ -1,0 +1,14 @@
+node_modules
+data
+outputs
+inputs
+samples/*.mp4
+samples/*.mp3
+samples/*.wav
+scripts/acceptance/results
+.env
+.env.*
+!.env.example
+*.log
+Dockerfile
+docker-compose.yml

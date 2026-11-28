@@ -6,7 +6,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
-import { VIDEO, LIMITS } from './config.js';
+import { VIDEO, LIMITS, CHROMIUM_NO_SANDBOX, SINGLE_PORT } from './config.js';
+import { EMBEDDED_LOCAL_HOST } from './composition-server.js';
 import { RenderError, CancelledError } from './errors.js';
 import { moveFileAtomic, redactUrl } from './store.js';
 import { spoolFrames, extractFrame, buildAudioPlan, startEncoder, verifyOutput, frameName } from './ffmpeg.js';
@@ -17,7 +18,10 @@ export async function getBrowser() {
   if (!browserPromise) {
     browserPromise = chromium.launch({
       args: ['--force-color-profile=srgb', '--font-render-hinting=none', '--hide-scrollbars', '--disable-gpu', '--autoplay-policy=no-user-gesture-required',
-        '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows'],
+        '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows',
+        ...(CHROMIUM_NO_SANDBOX ? ['--no-sandbox', '--disable-dev-shm-usage'] : []),
+        // single-port hosting: the sandbox host name used by the renderer resolves to this machine
+        ...(SINGLE_PORT ? [`--host-resolver-rules=MAP ${EMBEDDED_LOCAL_HOST} 127.0.0.1`] : [])],
     }).then((b) => { b.on('disconnected', () => { browserPromise = null; }); return b; }).catch((e) => { browserPromise = null; throw new RenderError('BROWSER_FAILED', `Could not start Chromium: ${e.message}. Run "npx playwright install chromium".`); });
   }
   const b = await browserPromise;
@@ -311,5 +315,5 @@ export function registerPreviewSession({ template, config, inputs, params, sourc
   const fonts = selectFonts(assets, template, config, token);
   const payload = buildPayload({ token, template, config, inputs, params, frameCount, source, assets, fonts });
   comp.register({ token, payload, templateJs: template.js, sourceFile: previewFile, assetFiles: sessionAssetFiles(assets, config, fonts), ephemeral: true });
-  return { token, url: comp.runnerUrl(token, 'preview'), frameCount };
+  return { token, url: comp.publicRunnerUrl(token, 'preview'), frameCount };
 }

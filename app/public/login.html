@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SpeakSharp Studio: log in</title>
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<main style="display:block;max-width:380px;padding-top:12vh">
+  <section class="panel">
+    <h1>SpeakSharp <span class="muted">/ Studio</span></h1>
+    <p class="muted">Enter the Studio password to continue.</p>
+    <form id="form" autocomplete="on">
+      <label for="pw">Password</label>
+      <input id="pw" type="password" autocomplete="current-password" required autofocus>
+      <div id="msg" role="alert" style="min-height:22px;margin-top:10px;color:#a12622;font-size:13px"></div>
+      <div class="toolbar"><span></span><button class="primary" type="submit" id="go">Log in</button></div>
+    </form>
+  </section>
+</main>
+<script type="module" src="/login.js"></script>
+</body>
+</html>

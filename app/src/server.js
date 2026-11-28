@@ -4,8 +4,10 @@ import Busboy from 'busboy';
 import fs from 'node:fs/promises';
 import fssync from 'node:fs';
 import path from 'node:path';
+import http from 'node:http';
 import { fileURLToPath } from 'node:url';
-import { DIRS, PORTS, HOST, LIMITS, ENGINE_VERSION, BIN } from './config.js';
+import { DIRS, PORTS, HOST, IS_LOOPBACK_BIND, PUBLIC, AUTH, SINGLE_PORT, LIMITS, ENGINE_VERSION, BIN } from './config.js';
+import * as auth from './auth.js';
 import { ApiError, RenderError } from './errors.js';
 import { uuid, dirSize, listDirs, readJson } from './store.js';
 import { createCompositionServer } from './composition-server.js';
@@ -58,13 +60,22 @@ export function createApp() {
   const app = express();
   app.disable('x-powered-by');
   app.set('etag', false);
-  const hosts = new Set([`${HOST}:${PORTS.admin}`, `localhost:${PORTS.admin}`]);
+  if (PUBLIC.trustProxy) app.set('trust proxy', 1); // behind Caddy / nginx: req.ip is the real client
+  const hosts = new Set([`127.0.0.1:${PORTS.admin}`, `localhost:${PORTS.admin}`]);
   const origins = new Set([...hosts].map((h) => `http://${h}`));
-  const compOrigins = [`http://${HOST}:${PORTS.composition}`, `http://localhost:${PORTS.composition}`];
+  if (PUBLIC.admin) { hosts.add(PUBLIC.admin.host); origins.add(PUBLIC.admin.origin); }
+  const compOrigins = [`http://127.0.0.1:${PORTS.composition}`, `http://localhost:${PORTS.composition}`];
+  if (PUBLIC.composition) compOrigins.push(PUBLIC.composition.origin);
+
+  // Liveness probe for Docker / Railway health checks. Registered before the Host check because platform probes send their
+  // own Host header. Reveals nothing.
+  app.get('/healthz', (req, res) => res.type('text').send('ok'));
+  // Readiness: 503 until first-run seeding (starter fonts, sample clip, starter templates) and job recovery are done.
+  app.get('/readyz', (req, res) => res.status(runtime.ready ? 200 : 503).type('text').send(runtime.ready ? 'ready' : 'starting'));
 
   // Local only: refuse unknown Host headers (DNS rebinding) and cross-site mutations (CSRF).
   app.use((req, res, next) => {
-    if (!hosts.has(req.headers.host)) return res.status(403).json({ ok: false, error: { code: 'FORBIDDEN_HOST', message: 'This server only answers on localhost' } });
+    if (!hosts.has(req.headers.host)) return res.status(403).json({ ok: false, error: { code: 'FORBIDDEN_HOST', message: 'This server does not answer on that host name' } });
     if (!['GET', 'HEAD'].includes(req.method)) {
       const origin = req.headers.origin;
       const site = req.headers['sec-fetch-site'];
@@ -77,6 +88,38 @@ export function createApp() {
     next();
   });
   app.use(express.json({ limit: '6mb' }));
+
+  // ---- login (only when STUDIO_PASSWORD is set). Everything except the login page, its assets, the auth
+  // endpoints and /healthz needs a valid session cookie.
+  app.get('/api/auth/status', (req, res) => ok(res, { enabled: auth.authEnabled(), authenticated: auth.isAuthenticated(req) }));
+  app.post('/api/auth/login', async (req, res) => {
+    if (!auth.authEnabled()) return ok(res, { enabled: false });
+    if (!String(req.headers['content-type'] || '').toLowerCase().startsWith('application/json')) throw new ApiError(415, 'UNSUPPORTED_MEDIA_TYPE', 'Send JSON');
+    const wait = auth.throttle(req.ip);
+    if (wait) { res.set('Retry-After', String(wait)); throw new ApiError(429, 'TOO_MANY_ATTEMPTS', `Too many failed attempts. Try again in ${Math.ceil(wait / 60)} minute(s).`); }
+    if (!auth.passwordMatches(dataFrom(req).password)) {
+      auth.recordFailure(req.ip);
+      await new Promise((r) => setTimeout(r, 500)); // slows guessing even before the limit is reached
+      throw new ApiError(401, 'BAD_PASSWORD', 'That password is not correct');
+    }
+    auth.clearFailures(req.ip);
+    res.set('Set-Cookie', auth.sessionCookie());
+    ok(res, { enabled: true, authenticated: true });
+  });
+  app.post('/api/auth/logout', (req, res) => { res.set('Set-Cookie', auth.clearCookie()); ok(res, { authenticated: false }); });
+  app.get('/login', (req, res) => { res.set('Cache-Control', 'no-store'); res.sendFile(path.join(DIRS.public, 'login.html')); });
+  app.use((req, res, next) => {
+    if (auth.isAuthenticated(req) || auth.isOpenPath(req.path)) return next();
+    if (req.path.startsWith('/api/')) return res.status(401).json({ ok: false, error: { code: 'UNAUTHENTICATED', message: 'Please log in' } });
+    return res.redirect(302, '/login');
+  });
+
+  // Until startup work is finished the API would show empty lists and fail renders: say so instead.
+  app.use('/api', (req, res, next) => {
+    if (runtime.ready || req.path.startsWith('/auth/')) return next();
+    res.set('Retry-After', '5');
+    return res.status(503).json({ ok: false, error: { code: 'STARTING', message: 'The Studio is still starting up (the first start publishes the starter templates). Try again in a few seconds.' } });
+  });
 
   // ---- meta
   app.get('/api/health', async (req, res) => {
@@ -254,20 +297,30 @@ export function createApp() {
 
 // ---------------------------------------------------------------- startup
 export async function start() {
+  if (!IS_LOOPBACK_BIND && !AUTH.password) throw new Error(`Refusing to listen on ${HOST} without a login. Set STUDIO_PASSWORD (at least 8 characters), or leave BIND_HOST unset to listen on this machine only.`);
+  if (SINGLE_PORT && !(PUBLIC.admin && PUBLIC.composition)) throw new Error('SINGLE_PORT=1 needs PUBLIC_URL and COMPOSITION_PUBLIC_URL (two hostnames that both point at this service).');
+  if (PUBLIC.admin && !PUBLIC.composition) throw new Error('PUBLIC_URL is set but COMPOSITION_PUBLIC_URL is not. Template code must run on its own separate address; set both.');
+  if (PUBLIC.admin && PUBLIC.composition && PUBLIC.admin.origin === PUBLIC.composition.origin) throw new Error('PUBLIC_URL and COMPOSITION_PUBLIC_URL must be different origins (for example studio.example.com and render.example.com).');
   for (const d of [DIRS.data, DIRS.templates, DIRS.assets, DIRS.jobs, DIRS.batches, DIRS.outputs, DIRS.inputs]) await fs.mkdir(d, { recursive: true });
-  const comp = createCompositionServer({ port: PORTS.composition });
+  await auth.initAuth();
+  const comp = createCompositionServer({ port: SINGLE_PORT ? PORTS.admin : PORTS.composition, embedded: SINGLE_PORT });
   runtime.comp = comp;
   try { await comp.listen(); } catch (e) { throw new Error(e.code === 'EADDRINUSE' ? `Port ${PORTS.composition} is already in use. Set COMPOSITION_PORT to another port.` : e.message); }
-  const seeded = await seedLibrary();
-  const created = await templates.seedTemplates();
-  const recovered = await jobs.recoverJobs();
+  // Listen FIRST, then seed: in single-port mode the renderer reaches its own sandbox host through this very listener,
+  // and a hosting platform's health check can succeed while the first-run seeding is still going.
   const app = createApp();
   const server = await new Promise((resolve, reject) => {
-    const s = app.listen(PORTS.admin, HOST, () => resolve(s));
+    // single-port hosting: requests for the render hostname go to the sandbox host, everything else to the app
+    const s = SINGLE_PORT ? http.createServer((req, res) => (comp.owns(req.headers.host) ? comp.handle(req, res) : app(req, res))) : http.createServer(app);
+    s.listen(PORTS.admin, HOST, () => resolve(s));
     s.once('error', (e) => reject(new Error(e.code === 'EADDRINUSE' ? `Port ${PORTS.admin} is already in use. Set PORT to another port.` : e.message)));
   });
   server.requestTimeout = 0;
   server.headersTimeout = 60_000;
+  const seeded = await seedLibrary();
+  const created = await templates.seedTemplates();
+  const recovered = await jobs.recoverJobs();
+  runtime.ready = true;
   const stop = async () => {
     server.closeAllConnections?.();
     await new Promise((r) => server.close(r));
@@ -275,12 +328,12 @@ export async function start() {
     killAllChildren();
     await closeBrowser();
   };
-  return { server, comp, stop, info: { url: `http://${HOST}:${PORTS.admin}`, seededAssets: seeded, createdTemplates: created, recoveredJobs: recovered, ffmpeg: BIN.ffmpeg } };
+  return { server, comp, stop, info: { url: `http://${IS_LOOPBACK_BIND ? '127.0.0.1' : HOST}:${PORTS.admin}`, loginRequired: auth.authEnabled(), seededAssets: seeded, createdTemplates: created, recoveredJobs: recovered, ffmpeg: BIN.ffmpeg } };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   start().then(({ stop, info }) => {
-    console.log(`SpeakSharp Studio is running at ${info.url}`);
+    console.log(`SpeakSharp Studio is running at ${info.url}${info.loginRequired ? '  (login required)' : ''}`);
     if (info.createdTemplates.length) console.log(`  first run: published starter templates ${info.createdTemplates.join(', ')}`);
     if (info.recoveredJobs) console.log(`  re-queued ${info.recoveredJobs} job(s) interrupted by the last shutdown`);
     console.log('  press Ctrl+C to stop');

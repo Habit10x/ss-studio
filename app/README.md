@@ -74,6 +74,9 @@ app/
   samples/        generated test media, batch_example.csv
   scripts/        render-cli, smoke test, spikes, acceptance suites
   docs/ENGINE_CONTRACT.md   what to give an AI that writes templates
+  docs/DEPLOY.md            hosting with Docker, HTTPS and a login
+  docs/RAILWAY.md           deploying on Railway (one port, two hostnames, a volume)
+  Dockerfile, docker-compose.yml, Caddyfile, .env.example   hosted setup
 ```
 
 ## Configuration (environment variables)
@@ -87,6 +90,8 @@ app/
 | `MAX_SOURCE_SECONDS` / `MAX_TOTAL_SECONDS` | 180 / 240 | duration caps |
 | `MAX_VIDEO_BYTES` | 2 GiB | upload / download cap |
 | `REMOTE_IMPORT` | `on` | `off` disables importing from URLs |
+| `STUDIO_PASSWORD` | unset | turns on the login (min. 8 characters); **required** whenever `BIND_HOST` is not loopback |
+| `BIND_HOST`, `PUBLIC_URL`, `COMPOSITION_PUBLIC_URL`, `TRUST_PROXY`, `COOKIE_SECURE`, `STUDIO_SESSION_HOURS`, `CHROMIUM_NO_SANDBOX`, `SINGLE_PORT` | see [`docs/DEPLOY.md`](docs/DEPLOY.md) and [`docs/RAILWAY.md`](docs/RAILWAY.md) | hosting behind HTTPS (`SINGLE_PORT=1` serves the app and the template sandbox from one port, told apart by hostname) |
 
 ## Template contract (short)
 
@@ -108,7 +113,9 @@ Why two animation frames before every capture: without them about a third of ren
 
 ## Security model
 
-Local operator only. The server binds to `127.0.0.1`, refuses foreign `Host` headers and cross-site mutations, sends no CORS headers, validates ids and paths (UUID asset ids, traversal blocked), checks file extension, content and size on every upload, rejects scripted SVGs, and never builds shell commands (FFmpeg gets argument arrays). Template code runs on a **separate origin** in a sandboxed iframe (preview) or an isolated Chromium context (export) with a strict CSP and request blocking; blocked attempts are reported in the publish check and job log. Remote URL import accepts public http(s) addresses on ports 80/443 only, resolves DNS on every redirect, refuses any private / loopback / link-local / reserved address and **pins the connection to the validated address** so DNS rebinding cannot swap it afterwards; it has timeouts and size caps and can be switched off.
+By default **local operator only**. The server binds to `127.0.0.1`, refuses foreign `Host` headers and cross-site mutations, sends no CORS headers, validates ids and paths (UUID asset ids, traversal blocked), checks file extension, content and size on every upload, rejects scripted SVGs, and never builds shell commands (FFmpeg gets argument arrays). Template code runs on a **separate origin** in a sandboxed iframe (preview) or an isolated Chromium context (export) with a strict CSP and request blocking; blocked attempts are reported in the publish check and job log. Remote URL import accepts public http(s) addresses on ports 80/443 only, resolves DNS on every redirect, refuses any private / loopback / link-local / reserved address and **pins the connection to the validated address** so DNS rebinding cannot swap it afterwards; it has timeouts and size caps and can be switched off.
+
+**Hosting it** is possible but optional: set `STUDIO_PASSWORD` for a login (signed `HttpOnly` / `SameSite=Strict` cookie, lockout after repeated failures) and follow [`docs/DEPLOY.md`](docs/DEPLOY.md) (Docker, Caddy, two hostnames). The app refuses to listen beyond localhost without a password. It has one shared password and no individual accounts.
 
 **This is not a full security boundary.** Template JavaScript still runs inside a browser process owned by your OS user; the sandbox and CSP reduce what it can do, but you must only publish templates from people you trust. Do not expose the ports beyond localhost.
 
@@ -121,6 +128,8 @@ npm run acceptance             rem HTTP suites A01-A12 + phase 6 (takes 20-30 mi
 npm run acceptance:ui          rem drives the real UI in Chromium and fails on any console / CSP error
 npm run report                 rem writes TEST_REPORT.md from the latest results
 ```
+
+The `auth` suite covers the login, cookies, lockout, hosted hostnames and unsafe-configuration refusals. The Docker image and Caddy setup have **not** been built or run by the tests (see `docs/DEPLOY.md`).
 
 `TEST_REPORT.md` lists every acceptance test as pass, fail, or **manual / not automated**. Unimplemented or unverified items are never marked passed.
 
@@ -138,7 +147,7 @@ Bundled and copied into `seed/` with their licence texts: Inter, Manrope, DM San
 * **Remote import** is direct media links only (no social sites, no scraping) and ports 80 / 443.
 * **ZIP** uses the standard format, so archives are split into parts of about 3.5 GB.
 * **Restart recovery** re-queues interrupted jobs and renders them again from the start (no mid-render resume). Finished jobs, templates, assets and outputs are never touched.
-* No authentication (localhost only), no user accounts, no cloud publishing, no timeline editor, no AI features, by design.
+* Login is one shared password (optional); no user accounts or audit trail, no cloud publishing, no timeline editor, no AI features, by design.
 
 ## Not done / known gaps
 

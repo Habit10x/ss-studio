@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { DIRS, HOST } from './config.js';
+import { DIRS, HOST, PUBLIC } from './config.js';
 
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8',
@@ -71,14 +71,24 @@ async function sendFile(req, res, file, mime, { range = false, headers = {} } = 
   stream.pipe(res);
 }
 
-export function createCompositionServer({ port, host = HOST } = {}) {
+/**
+ * @param embedded  true = no listener of its own: the admin server hands it the requests whose Host header it owns
+ *                  (single-port hosting such as Railway). The local render address is then render.internal:<port>,
+ *                  which the headless Chromium maps to loopback (see renderer.js).
+ */
+export const EMBEDDED_LOCAL_HOST = 'render.internal';
+export function createCompositionServer({ port, host = HOST, embedded = false } = {}) {
   const sessions = new Map();
   const inflight = new Map();
   let csp = runnerCsp();
   let actualPort = port; // port 0 = pick a free one (used by the CLI and tests)
-  const hostOk = (h) => h === `${host}:${actualPort}` || h === `localhost:${actualPort}`;
+  // loopback names always work (the renderer and local users); the public render hostname only when configured
+  const localName = embedded ? EMBEDDED_LOCAL_HOST : '127.0.0.1';
+  const hostOk = (h) => (embedded
+    ? h === `${EMBEDDED_LOCAL_HOST}:${actualPort}`
+    : h === `127.0.0.1:${actualPort}` || h === `localhost:${actualPort}`) || (!!PUBLIC.composition && h === PUBLIC.composition.host);
 
-  const server = http.createServer(async (req, res) => {
+  const handle = async (req, res) => {
     try {
       if (!hostOk(req.headers.host)) { res.statusCode = 403; return res.end('forbidden host'); }
       if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method)) { res.statusCode = 405; return res.end(); }
@@ -132,7 +142,8 @@ export function createCompositionServer({ port, host = HOST } = {}) {
       if (!res.headersSent) res.statusCode = 500;
       res.end('server error');
     }
-  });
+  };
+  const server = embedded ? null : http.createServer(handle);
 
   const sweeper = setInterval(() => {
     const cutoff = Date.now() - 20 * 60 * 1000;
@@ -159,11 +170,16 @@ export function createCompositionServer({ port, host = HOST } = {}) {
   }
 
   return {
-    server, sessions, register, drop,
-    listen: () => new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, host, () => { actualPort = server.address().port; resolve(actualPort); }); }),
-    close: () => new Promise((resolve) => { clearInterval(sweeper); server.closeAllConnections?.(); server.close(resolve); }),
-    runnerUrl: (token, mode = 'export') => `http://${host}:${actualPort}/runner.html?s=${token}&mode=${mode}`,
-    get origin() { return `http://${host}:${actualPort}`; },
+    server, sessions, register, drop, handle, embedded,
+    /** true when this Host header belongs to the composition origin (used by the embedded dispatcher) */
+    owns: (hostHeader) => hostOk(hostHeader),
+    listen: () => (embedded ? Promise.resolve(actualPort) : new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, host, () => { actualPort = server.address().port; resolve(actualPort); }); })),
+    close: () => new Promise((resolve) => { clearInterval(sweeper); if (!server) return resolve(); server.closeAllConnections?.(); server.close(resolve); }),
+    // LOCAL address: what the headless renderer navigates to and what its request guard allows
+    runnerUrl: (token, mode = 'export') => `http://${localName}:${actualPort}/runner.html?s=${token}&mode=${mode}`,
+    // address the USER's browser loads the preview iframe from (the public render hostname when hosted)
+    publicRunnerUrl: (token, mode = 'preview') => `${PUBLIC.composition ? PUBLIC.composition.origin : `http://${localName}:${actualPort}`}/runner.html?s=${token}&mode=${mode}`,
+    get origin() { return `http://${localName}:${actualPort}`; },
     get port() { return actualPort; },
     reloadCsp: () => { csp = runnerCsp(); },
   };

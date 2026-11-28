@@ -1,0 +1,10 @@
+# Automatic HTTPS (Let's Encrypt). Both names must have DNS records pointing at this server.
+{$STUDIO_DOMAIN} {
+	encode zstd gzip
+	reverse_proxy studio:3000
+}
+
+# A DIFFERENT name on purpose: template code runs on its own origin so it can never touch the Studio session.
+{$RENDER_DOMAIN} {
+	reverse_proxy studio:3001
+}

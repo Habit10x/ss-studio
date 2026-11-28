@@ -24,7 +24,7 @@ export async function startServer({ port = 3100, compPort = 3101, dir, env = {} 
   const started = Date.now();
   for (;;) {
     if (child.exitCode !== null) throw new Error(`server exited early:\n${fs.readFileSync(log, 'utf8')}`);
-    try { const r = await fetch(`${base}/api/health`); if (r.ok) break; } catch { /* not up yet */ }
+    try { const r = await fetch(`${base}/readyz`); if (r.ok) break; } catch { /* not up yet */ }
     if (Date.now() - started > 120000) { child.kill(); throw new Error(`server did not start:\n${fs.readFileSync(log, 'utf8')}`); }
     await sleep(300);
   }

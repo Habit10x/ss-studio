@@ -22,6 +22,7 @@ export async function api(method, path, body) {
   const res = await request(method, path, { body });
   let json = null;
   try { json = await res.json(); } catch { /* not json */ }
+  if (res.status === 401 && json?.error?.code === 'UNAUTHENTICATED') { location.href = '/login'; throw new ApiError(401, json.error); }
   if (!res.ok || !json?.ok) throw new ApiError(res.status, json?.error);
   return json.data;
 }

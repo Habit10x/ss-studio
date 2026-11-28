@@ -1,0 +1,39 @@
+# SpeakSharp Studio behind Caddy (automatic HTTPS).  Usage:  cp .env.example .env  (edit it)  then  docker compose up -d --build
+services:
+  studio:
+    build: .
+    restart: unless-stopped
+    shm_size: "1gb"            # Chromium needs more than Docker's default 64 MB of shared memory
+    environment:
+      STUDIO_PASSWORD: ${STUDIO_PASSWORD:?Set STUDIO_PASSWORD in .env (at least 8 characters)}
+      PUBLIC_URL: https://${STUDIO_DOMAIN:?Set STUDIO_DOMAIN in .env}
+      COMPOSITION_PUBLIC_URL: https://${RENDER_DOMAIN:?Set RENDER_DOMAIN in .env}
+      TRUST_PROXY: "1"
+      COOKIE_SECURE: "1"
+      RENDER_CONCURRENCY: ${RENDER_CONCURRENCY:-1}
+      MAX_SOURCE_SECONDS: ${MAX_SOURCE_SECONDS:-180}
+      MAX_VIDEO_BYTES: ${MAX_VIDEO_BYTES:-2147483648}
+      REMOTE_IMPORT: ${REMOTE_IMPORT:-on}
+    volumes:
+      - studio-data:/data              # templates, assets, jobs, batches and finished videos
+      - studio-inputs:/srv/studio/inputs
+    expose: ["3000", "3001"]           # reachable by Caddy only, never published to the internet directly
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on: [studio]
+    ports: ["80:80", "443:443"]
+    environment:
+      STUDIO_DOMAIN: ${STUDIO_DOMAIN}
+      RENDER_DOMAIN: ${RENDER_DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  studio-data:
+  studio-inputs:
+  caddy-data:
+  caddy-config:

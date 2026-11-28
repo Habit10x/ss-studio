@@ -1,6 +1,6 @@
 # SpeakSharp Studio: test report
 
-Generated 2026-11-28T15:04:01.506Z by `npm run report` from the result files in `scripts/acceptance/results/`.
+Generated 2026-11-28T17:26:57.644Z by `npm run report` from the result files in `scripts/acceptance/results/`.
 Every row below was produced by a script that actually ran. Anything that needs a person, another operating system or was not built is listed as **MANUAL / not verified** and is never counted as passed.
 
 ## Environment
@@ -18,8 +18,8 @@ Every row below was produced by a script that actually ran. Anything that needs 
 |---|---|---|---|---|---|
 | Unit tests (`npm test`) | 25 | 25 | 0 | 0 skipped | exit 0 |
 | Phase 1 engine gate | 17 | 17 | 0 | 0 | run 2026-11-28T14:47:30Z |
-| HTTP acceptance suites (core, media, batch, misc) | 45 | 42 | 0 | 3 | run 2026-11-28T15:00:35Z |
-| UI smoke (real browser) | 17 | 17 | 0 | 0 | run 2026-11-28T14:42:43Z |
+| HTTP acceptance suites (core, media, batch, misc, auth) | 55 | 51 | 0 | 4 | run 2026-11-28T17:25:18Z |
+| UI smoke (real browser) | 17 | 17 | 0 | 0 | run 2026-11-28T17:26:53Z |
 
 ## Acceptance tests A01–A12 (PRD section 12)
 
@@ -44,7 +44,7 @@ Every row below was produced by a script that actually ran. Anything that needs 
 |---|---|---|---|
 | A01 | blank draft -> edit all four files -> upload sample -> preview at 0 / reveal / end -> publish v1; Video Studio lists only published | PASS | template T04 v1, hash 2afd0fe312 |
 | A01 | editing a published template creates a draft from that version; publishing increments to v2 and v1 stays unchanged | PASS | v1 hash stable, archive hides from new jobs only |
-| A01 | Render sample from an unpublished draft: preview quality only, kept out of outputs/, labelled as a draft; broken drafts are refused | PASS | 7.3s, T11-draft-1-2019d159.mp4 |
+| A01 | Render sample from an unpublished draft: preview quality only, kept out of outputs/, labelled as a draft; broken drafts are refused | PASS | 15.0s, T11-draft-1-1fcdd89d.mp4 |
 | A02 | job A shrink 15 %, job B 25 %, master stays 20 %; code override changes only A; reset restores the snapshot | PASS | A=15, B=25, master=20; bg A 10,37,64 vs B 16,16,16 |
 | A02 | reset to defaults: params with blank values inherit the template default; unknown / invalid overrides are rejected | PASS | reveal 5 -> 1.4 on a 2 s clip |
 | A03 | source frame index advances by exactly 1 per output frame through the shrink (no jump, no restart) | PASS | 145..175 |
@@ -72,7 +72,7 @@ Every row below was produced by a script that actually ran. Anything that needs 
 | A06 | upload music and SFX with licence records; trim / loop / fades / original mute / NONE / volume 0 / SFX timing; no clipping | PASS | SFX window, loop, vol 0, NONE, offset + fades, limiter |
 | A06 | listening test for audible artefacts (human ear) | MANUAL | Needs a person: levels and timing are measured automatically, but nobody has listened to the result |
 | A07 | CSV validation: blank / default, zero, bare paths, invalid JSON, missing asset, duplicate ids, traversal, unknown params, code in cells, unknown template / music | PASS | 4 valid, 11 invalid, codes: INVALID_JSON MISSING_ASSET DUPLICATE_ID PATH_TRAVERSAL UNKNOWN_PARAM INVALID_VALUE CHALLENGE_REQUIRED TEMPLATE_NOT_FOUND |
-| A07 | good rows render despite failures; output names are unique; no job is created for invalid rows | PASS | 4 videos: 1965e672-r2-T01-v1, 1965e672-r3-T02-v1, 1965e672-r4-T01-v1, 1965e672-r15-T01-v |
+| A07 | good rows render despite failures; output names are unique; no job is created for invalid rows | PASS | 4 videos: 5db81d90-r2-T01-v1, 5db81d90-r3-T02-v1, 5db81d90-r4-T01-v1, 5db81d90-r15-T01-v |
 | A07 | failure report (CSV + JSON) lists every bad row with its reason and neutralises formula-looking cells; ZIP contains each finished video plus the report | PASS | 5 entries, all CRCs verified |
 | A07 | XLSX: text cells keep leading zeros, number-formatted cells render as shown, formulas are never evaluated | PASS | text, number format and formulas behave |
 | A07 | column mapping: differently named headers map onto the standard fields; missing columns are explained | PASS | mapping works |
@@ -88,13 +88,23 @@ Every row below was produced by a script that actually ran. Anything that needs 
 | A10 | MP4 is 1080x1920, 30 fps, H.264 yuv420p + AAC 48 kHz stereo | PASS | 1080x1920 30/1 h264 / aac |
 | A10 | duration within one frame of source + CTA (2 s + 2 s) | PASS | 4.000 s |
 | A10 | ffprobe-verified output info is reported | PASS |  |
-| A10 | a real job renders a 1080x1920 30 fps H.264/AAC MP4; logs, progress and download work | PASS | T02-v1-010-dc83d73b.mp4, 14.9s render |
+| A10 | a real job renders a 1080x1920 30 fps H.264/AAC MP4; logs, progress and download work | PASS | T02-v1-010-656f1d97.mp4, 15.5s render |
 | A11 | preview (sandboxed runner, video element) and exported frames agree at 0, reveal-1f, reveal, reveal+1f, midpoint and CTA | PASS | opening 8.7, reveal-1f 8.7, reveal 8.7, reveal+1f 8.3, midpoint 5.6/txt 0.00, CTA 0.0 |
 | A11 | human visual approval of exported MP4s before scaling | MANUAL | Requires a person to watch the MP4s (see outputs/ and the contact sheets); automated checks cannot judge taste |
 | A12 | documentation: install and run commands, sample input, limitations, and an honest list of what is not done | PASS | README + start.cmd + sample CSV |
-| P6-CANCEL | cancelling a rendering job kills the whole process tree, leaves no output or work files, and the server keeps working | PASS | stopped in 560 ms at frame ~22 |
+| AUTH | with a password set, the UI, every API route and the shared code require a session; only the login page, /healthz and auth endpoints are open | PASS | gate holds for pages, assets and mutations |
+| AUTH | login: a wrong password is refused (and slowed) with no cookie; the right one sets an HttpOnly SameSite=Strict cookie | PASS | ss_session=…; Max-Age=43200; Path=/; HttpOnly; SameSite=Strict |
+| AUTH | a valid session unlocks everything; forged, tampered, expired and wrong-key cookies do not | PASS | tamper / expiry / key checks |
+| AUTH | login and logout cannot be driven cross-site; logout clears the cookie | PASS | origin checks apply to login / logout |
+| AUTH | in a real browser: redirected to the login page, wrong password rejected, login works, the cross-origin preview renders without cookies, logout returns to login | PASS | login page -> app -> preview -> logout |
+| AUTH | hosted configuration: public hostnames, Secure cookie, preview iframe on the public render origin, proxy-aware lockout per client address | PASS | public hostnames, Secure cookie, per-IP lockout, render still works |
+| AUTH | single-port hosting (Railway style): one port serves the app and the sandbox by hostname; platform health probe works; browser login, preview and a real render all work | PASS | one port, two hostnames: login, preview iframe, and a headless render through render.internal |
+| AUTH | brute force: six wrong passwords lock the address out, even for the correct password | PASS | locked for 597 s |
+| AUTH | unsafe configurations refuse to start: listening beyond this machine without a password, missing / identical public origins, single-port without public URLs, short password | PASS | 6 unsafe configurations refused |
+| AUTH | TLS / HTTPS termination and the reverse proxy | MANUAL | Provided by Caddy in docker-compose.yml; not exercised here (no public domain). The app side (Secure cookie, public hostnames, X-Forwarded-For) is tested above |
+| P6-CANCEL | cancelling a rendering job kills the whole process tree, leaves no output or work files, and the server keeps working | PASS | stopped in 566 ms at frame ~21 |
 | P6-CONCURRENCY | RENDER_CONCURRENCY=2 renders two jobs at the same time; REMOTE_IMPORT=off disables URL import | PASS | peak 2 simultaneous renders |
-| P6-PREVIEW | low-resolution preview render: 360x640 H.264 + AAC with the same timing, kept out of outputs/, downloadable | PASS | 360x640, 11.1s render, 90 KB |
+| P6-PREVIEW | low-resolution preview render: 360x640 H.264 + AAC with the same timing, kept out of outputs/, downloadable | PASS | 360x640, 10.9s render, 90 KB |
 | P6-QUEUE | a job cancelled while queued never starts | PASS | queue honours cancel |
 | P6-RECOVERY | after a hard crash mid-render the job is re-queued, completes, and finished work is untouched | PASS | crashed at frame ~25, recovered and completed |
 | P6-SEC | the server answers only on loopback, sends no CORS headers, and the composition origin is separate | PASS | not reachable on 10.21.74.137 |

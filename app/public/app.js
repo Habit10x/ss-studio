@@ -26,8 +26,15 @@ $('#navV').addEventListener('click', () => show('video'));
 $('#libBtn').addEventListener('click', () => library.open());
 addEventListener('keydown', (e) => { if (e.key === 'Escape') library.close(); });
 
+get('/api/auth/status').then((a) => {
+  if (!a.enabled) return;
+  const b = $('#logoutBtn');
+  b.classList.remove('hidden');
+  b.addEventListener('click', async () => { await fetch('/api/auth/logout', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }); location.href = '/login'; });
+}).catch(() => {});
+
 get('/api/health').then((h2) => {
-  $('#health').textContent = `engine ${h2.engineVersion} · ${h2.dependencies.playwright ? 'Chromium' : ''} · ${h2.ffmpeg.replace('ffmpeg version ', 'ffmpeg ').split(' ').slice(0, 2).join(' ')} · local only`;
+  $('#health').textContent = `engine ${h2.engineVersion} · ${h2.dependencies.playwright ? 'Chromium' : ''} · ${h2.ffmpeg.replace('ffmpeg version ', 'ffmpeg ').split(' ').slice(0, 2).join(' ')} · ${['127.0.0.1', 'localhost'].includes(location.hostname) ? 'local only' : 'hosted'}`;
 }).catch(() => { $('#health').textContent = 'server not reachable'; });
 
 show(location.hash === '#video' ? 'video' : 'template').catch((e) => toast(e.message, 'error'));
