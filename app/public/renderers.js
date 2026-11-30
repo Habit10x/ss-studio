@@ -18,6 +18,7 @@ export function createRenderers() {
   let created = null; // { id, name, secret, expiresAt, code }: shown once, right after creation
   let tab = 'windows';
   let installerUrl = '';
+  let nameDraft = ''; // what is typed in the name box: kept across redraws
 
   const when = (iso) => { if (!iso) return 'never seen'; const s = Math.round((Date.now() - new Date(iso)) / 1000); return s < 60 ? `${s}s ago` : s < 3600 ? `${Math.round(s / 60)} min ago` : `${Math.round(s / 3600)} h ago`; };
   const days = (iso) => { const d = Math.max(0, Math.ceil((new Date(iso) - Date.now()) / 86400000)); return d === 1 ? '1 day' : `${d} days`; };
@@ -65,11 +66,12 @@ export function createRenderers() {
     try { st = await get('/api/render-status'); } catch (e) { toast(errMsg(e), 'error'); return; }
     installerUrl = st.installerUrl || '';
     const close = () => { clearInterval(timer); stopPolling(); clear(host); };
-    const nameIn = h('input', { placeholder: 'A name for this computer, e.g. Office PC', maxlength: 60 });
+    const nameIn = h('input', { placeholder: 'A name for this computer, e.g. Office PC', maxlength: 60, value: nameDraft, onInput: (e) => { nameDraft = e.target.value; }, onKeydown: (e) => { if (e.key === 'Enter') create.click(); } });
     const create = h('button', { class: 'primary', text: 'Create connection', onClick: async () => {
       const os = currentOS();
       try {
         const r = await post('/api/agents', { name: nameIn.value, pairing: true });
+        nameDraft = '';
         created = { ...r, code: encodeCode({ url: location.origin, secret: r.secret, name: r.name, id: r.id }) };
         tab = os === 'mac' ? 'mac' : os === 'linux' ? 'other' : 'windows';
         if (os === 'windows' && installerUrl) { navigator.clipboard?.writeText(created.code).catch(() => {}); startDownload(installerUrl); }
@@ -117,5 +119,5 @@ export function createRenderers() {
     if (!poll) poll = setInterval(update, 3000);
   }
 
-  return { open: () => { created = null; stopPolling(); draw(); clearInterval(timer); timer = setInterval(() => { if (host.firstChild && !created) draw(); }, 5000); } };
+  return { open: () => { created = null; nameDraft = ''; stopPolling(); draw(); clearInterval(timer); timer = setInterval(() => { if (host.firstChild && !created && !nameDraft && document.activeElement?.tagName !== 'INPUT') draw(); }, 5000); } };
 }

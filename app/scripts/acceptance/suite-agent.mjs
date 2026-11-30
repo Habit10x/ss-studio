@@ -274,6 +274,31 @@ export async function agent({ test, notDone }) {
       return 'verification, ownership, checksums';
     });
   // ---- connection codes, the installed helper's setup, disconnect, version check, Mac install files
+  await test('UI', 'Render computers: a name typed in the box survives the 5-second refresh, Enter creates the connection, and the installer download starts', async () => {
+    const browser = await chromium.launch();
+    try {
+      const ctx = await browser.newContext({ viewport: { width: 1400, height: 1000 }, userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36' });
+      await ctx.addCookies([{ name: 'ss_session', value: web.defaultHeaders.cookie.split('=')[1], url: S.base }]);
+      await ctx.addInitScript(() => { Object.defineProperty(Navigator.prototype, 'platform', { get: () => 'Win32' }); Object.defineProperty(Navigator.prototype, 'userAgentData', { get: () => undefined }); });
+      const hits = [];
+      await ctx.route('http://installer.invalid/**', (r) => { hits.push(r.request().url()); r.fulfill({ status: 200, headers: { 'content-type': 'application/octet-stream', 'content-disposition': 'attachment; filename=SpeakSharp-Render-Setup.exe' }, body: 'x' }); });
+      const page = await ctx.newPage();
+      await page.goto(S.base);
+      await page.waitForSelector('.ws:not(.hidden) #tplList .item', { timeout: 60000 });
+      await page.locator('#rendBtn').click();
+      await page.waitForSelector('.modal input');
+      await page.locator('.modal input').fill('Typed PC');
+      await sleep(7500);
+      eq(await page.locator('.modal input').inputValue(), 'Typed PC', 'the typed name is still there after the panel refreshed');
+      await page.locator('.modal input').press('Enter');
+      await page.waitForSelector('.modal .tabs', { timeout: 15000 });
+      await until(() => hits.length > 0, { timeoutMs: 8000, what: 'the installer download' });
+      const mine = (await web.get('/api/agents')).data.find((a) => a.name === 'Typed PC');
+      await web.del(`/api/agents/${mine.id}`);
+      return 'name kept, Enter works, download started';
+    } finally { await browser.close(); }
+  });
+
   await test('PAIR', 'a connection code works once: wrong, reused, cancelled and expired codes are refused; the token is only returned to the one who redeems it', async () => {
     const pairUrl = `${S.base}/api/agent/pair`;
     const redeem = (secret) => fetch(pairUrl, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ secret }) });
