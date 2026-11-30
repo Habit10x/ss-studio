@@ -373,6 +373,18 @@ export async function agentFail(agent, id, body = {}) {
 }
 
 /** Jobs whose agent stopped reporting go back to the front of the queue. */
+/** A computer hands a video back on purpose (for example it is running out of memory). It re-queues at once, at the front. */
+export async function agentRelease(agent, id, body = {}) {
+  leaseOf(agent, id);
+  remote.delete(id);
+  const st = live.get(id) || { progress: null, logs: [] };
+  live.set(id, st);
+  st.progress = { phase: 'queued', frame: 0, total: 0 };
+  logTo(st, 'warn', `${agent.name} handed the job back (${String(body.reason || 'no reason given').slice(0, 120)}); it is back in the queue`);
+  await patchJob(id, (j) => { j.state = 'queued'; j.agent = null; j.logs = st.logs.slice(-MAX_LOGS); });
+  waiting.unshift(id);
+  return { ok: true };
+}
 export async function reapLeases() {
   const t = Date.now();
   for (const [id, r] of [...remote]) {

@@ -22,18 +22,52 @@ export async function createAgent(name) {
   return { ...clean(agent), token }; // the only time the token is ever visible
 }
 
+// A connection code made on the website: works once, for RENDER.pairDays. Redeeming it creates the computer and its permanent token.
+const EMPTY = { agents: [], pending: [] };
+export async function createPairing(name) {
+  const label = String(name || '').trim().slice(0, 60);
+  if (!label) throw new ApiError(400, 'NAME_REQUIRED', 'Give this computer a name', { field: 'name' });
+  const secret = crypto.randomBytes(24).toString('base64url');
+  const p = { id: crypto.randomUUID(), name: label, secretHash: sha(secret).toString('hex'), createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + RENDER.pairDays * 86400_000).toISOString() };
+  await updateJson(file(), (d) => { d.pending = (d.pending || []).filter((x) => Date.parse(x.expiresAt) > Date.now()); d.pending.push(p); return d; }, EMPTY);
+  return { id: p.id, name: label, secret, expiresAt: p.expiresAt };
+}
+
+/** Exchanges a pairing secret for an agent token. Returns null when the code is unknown, used or expired. */
+export async function redeemPairing(secret) {
+  if (typeof secret !== 'string' || !/^[A-Za-z0-9_-]{16,128}$/.test(secret)) return null;
+  const want = sha(secret);
+  let out = null;
+  await updateJson(file(), (d) => {
+    const now = Date.now();
+    d.pending = (d.pending || []).filter((x) => Date.parse(x.expiresAt) > now);
+    let hit = -1;
+    d.pending.forEach((x, i) => { const have = Buffer.from(x.secretHash, 'hex'); if (have.length === want.length && crypto.timingSafeEqual(have, want)) hit = i; });
+    if (hit >= 0) {
+      const [p] = d.pending.splice(hit, 1);
+      const token = `ssa_${crypto.randomBytes(32).toString('base64url')}`;
+      const agent = { id: crypto.randomUUID(), name: p.name, tokenHash: sha(token).toString('hex'), createdAt: new Date().toISOString() };
+      d.agents.push(agent);
+      out = { agentId: agent.id, name: agent.name, token };
+    }
+    return d;
+  }, EMPTY);
+  return out;
+}
+
 export async function listAgents() {
-  const d = await readJson(file(), { agents: [] });
+  const d = await readJson(file(), EMPTY);
   const now = Date.now();
-  return d.agents.map((a) => {
+  const waiting = (d.pending || []).filter((x) => Date.parse(x.expiresAt) > now).map((x) => ({ id: x.id, name: x.name, createdAt: x.createdAt, pending: true, expiresAt: x.expiresAt, online: false, lastSeen: null, info: null }));
+  return [...d.agents.map((a) => {
     const s = seen.get(a.id);
     return { ...clean(a), online: !!s && now - s.at < RENDER.onlineSeconds * 1000, lastSeen: s ? new Date(s.at).toISOString() : null, info: s?.info || null };
-  });
+  }), ...waiting];
 }
 
 export async function revokeAgent(id) {
   let found = false;
-  await updateJson(file(), (d) => { const n = d.agents.length; d.agents = d.agents.filter((a) => a.id !== id); found = d.agents.length < n; return d; }, { agents: [] });
+  await updateJson(file(), (d) => { const n = d.agents.length + (d.pending || []).length; d.agents = d.agents.filter((a) => a.id !== id); d.pending = (d.pending || []).filter((a) => a.id !== id); found = d.agents.length + d.pending.length < n; return d; }, EMPTY);
   if (!found) throw new ApiError(404, 'AGENT_NOT_FOUND', 'No such computer');
   seen.delete(id);
 }

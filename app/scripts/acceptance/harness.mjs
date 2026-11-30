@@ -44,7 +44,13 @@ export class Api {
     const init = { method, headers: { ...this.defaultHeaders, ...headers } };
     if (form) init.body = form;
     else if (body !== undefined) { init.headers['content-type'] = 'application/json'; init.body = JSON.stringify(body); }
-    const res = await fetch(`${this.base}${p}`, init);
+    // A pooled keep-alive connection can be closed by the server while this process is busy (a synchronous installer
+    // run, a long encode): the next request then fails with "fetch failed" before the server saw it. Try once more.
+    let res;
+    try { res = await fetch(`${this.base}${p}`, init); } catch (e) {
+      if (!['ECONNRESET', 'UND_ERR_SOCKET', 'EPIPE'].includes(e.cause?.code)) throw e;
+      res = await fetch(`${this.base}${p}`, init);
+    }
     const buffer = Buffer.from(await res.arrayBuffer());
     let json = null;
     if (!raw && /json/.test(res.headers.get('content-type') || '')) { try { json = JSON.parse(buffer.toString('utf8')); } catch { /* not json */ } }

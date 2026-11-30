@@ -12,3 +12,6 @@ scripts/acceptance/results
 *.log
 Dockerfile
 docker-compose.yml
+installer/.tools
+installer/stage
+dist

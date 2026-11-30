@@ -1,0 +1,110 @@
+// Resource governor: decides how much of THIS computer the render agent may use, and when it must not take more work.
+// Pure functions (everything they read is passed in) so the rules can be tested without stressing the machine.
+import os from 'node:os';
+import fs from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+
+// Share of the machine each performance level may use (CPU threads and memory).
+export const LEVELS = { gentle: 0.25, balanced: 0.5, fast: 0.75, maximum: 1 };
+// Rough memory cost, measured with scripts/perf-bench.mjs: one video (FFmpeg, spooled frames, buffers) and each page drawing it.
+export const COST = { videoMb: 350, pageMb: 500 }; // measured on a 4-thread laptop: 1 page +350..975 MB, 2 pages +790..1350 MB for the whole machine
+export const MAX_PAGES = 4;
+const MB = 1048576;
+
+export const snapshot = () => {
+  let freeMb = Math.round(os.freemem() / MB);
+  // test hook: a file holding a number of MB replaces the real free memory, so tests can simulate memory pressure
+  const f = process.env.AGENT_TEST_FREE_MB_FILE;
+  if (f) { try { const v = Number(readFileSync(f, 'utf8')); if (Number.isFinite(v)) freeMb = v; } catch { /* keep the real value */ } }
+  return { threads: os.cpus().length, totalMb: Math.round(os.totalmem() / MB), freeMb };
+};
+
+/** Memory that must always stay free for Windows/macOS and the person using the computer. */
+export const reserveMb = (snap) => Math.max(768, Math.round(snap.totalMb * 0.08));
+
+export const videoCostMb = (pages) => COST.videoMb + pages * COST.pageMb;
+
+/**
+ * How many videos at once ("slots") and how many pages drawing each, for a performance level and the machine's size.
+ * `settings.pages` / `settings.slots` may be numbers to override the automatic choice. Always at least 1 x 1.
+ */
+export function plan(settings = {}, snap = snapshot()) {
+  const level = LEVELS[settings.performance] ? settings.performance : 'balanced';
+  const share = LEVELS[level];
+  const threadBudget = Math.max(1, Math.floor(snap.threads * share));
+  const memBudget = Math.max(0, Math.floor((snap.totalMb - reserveMb(snap)) * share));
+  let pages = Number.isInteger(settings.pages) && settings.pages > 0 ? Math.min(settings.pages, 8) : Math.min(MAX_PAGES, threadBudget);
+  let slots = Number.isInteger(settings.slots) && settings.slots > 0 ? Math.min(settings.slots, 8) : Math.max(1, Math.floor(threadBudget / pages));
+  // shrink until it fits the memory budget: fewer videos first, then fewer pages
+  while ((slots > 1 || pages > 1) && slots * videoCostMb(pages) > memBudget) {
+    if (slots > 1) slots--; else pages--;
+  }
+  // x264 threads: what is left of the CPU budget after the drawing pages, per video
+  const encoderThreads = Math.max(1, Math.floor(threadBudget / slots));
+  return { level, threadBudget, memBudget, pages, slots, encoderThreads };
+}
+
+/**
+ * May the agent take one more video right now? `running` lists the videos it is rendering ([{ pages }]).
+ * Memory is judged two ways: what is actually free (can lag, because a starting video has not allocated yet) and what
+ * the running videos are expected to use, and the stricter wins.
+ */
+export function admit({ p, running, snap = snapshot(), diskGb = Infinity, onBattery = false, settings = {} }) {
+  if (running.length >= p.slots) return { ok: false, reason: 'all video slots are busy' };
+  if (settings.onlyWhenPluggedIn !== false && onBattery) return { ok: false, reason: 'on battery power (set onlyWhenPluggedIn to false to render anyway)' };
+  if (diskGb < 3) return { ok: false, reason: `only ${diskGb.toFixed(1)} GB of disk space is free` };
+  const committed = running.reduce((s, r) => s + videoCostMb(r.pages), 0);
+  // room = what can still be used: judged by what is free now (can lag behind a video that is starting) and by what running videos are expected to use; the stricter wins
+  const room = Math.min(snap.freeMb - reserveMb(snap), snap.totalMb - reserveMb(snap) - committed);
+  // when memory is tight, draw with fewer pages rather than refuse the video
+  for (let pages = p.pages; pages >= 1; pages--) if (room >= videoCostMb(pages)) return { ok: true, pages };
+  return { ok: false, reason: `not enough free memory (${Math.max(0, room)} MB available, ${videoCostMb(1)} MB needed)` };
+}
+
+/** Memory pressure while rendering: 'ok', 'low' (stop taking new videos) or 'critical' (hand a video back). */
+export function pressure(snap = snapshot()) {
+  const floor = Math.max(400, Math.round(reserveMb(snap) * 0.5));
+  if (snap.freeMb < Math.round(floor * 0.6)) return 'critical';
+  if (snap.freeMb < floor) return 'low';
+  return 'ok';
+}
+
+export async function diskFreeGb(dir = os.tmpdir()) {
+  try { const s = await fs.statfs(dir); return (Number(s.bavail) * Number(s.bsize)) / 1073741824; } catch { return Infinity; }
+}
+
+const run = (cmd, args, ms = 8000) => new Promise((resolve) => {
+  let out = '';
+  let child;
+  try { child = spawn(cmd, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return resolve(''); }
+  const timer = setTimeout(() => { try { child.kill(); } catch { /* gone */ } resolve(out); }, ms);
+  child.stdout.on('data', (d) => { out += d; });
+  child.on('error', () => { clearTimeout(timer); resolve(''); });
+  child.on('close', () => { clearTimeout(timer); resolve(out); });
+});
+
+/** Parses what each operating system says about power; separate so it can be tested with sample text. */
+export function parseOnBattery(platform, text) {
+  const s = String(text || '').trim();
+  if (platform === 'win32') return s === '1'; // BatteryStatus 1 = discharging; anything else (AC, charging, empty = no battery) is plugged in
+  if (platform === 'darwin') return /Battery Power/i.test(s);
+  return /Discharging/i.test(s);
+}
+
+let powerCache = { at: 0, value: false };
+/** True when a laptop is running on its battery. No battery (desktop) or an unknown answer counts as plugged in. Cached 30 s. */
+export async function onBattery() {
+  if (Date.now() - powerCache.at < 30_000) return powerCache.value;
+  let value = false;
+  if (process.platform === 'win32') {
+    // Win32_Battery.BatteryStatus: 1 = discharging (on battery); 2 = on AC; 3..9 = charging / full / low-critical-on-AC. Empty = no battery.
+    value = parseOnBattery('win32', await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '(Get-CimInstance Win32_Battery | Select-Object -First 1).BatteryStatus']));
+  } else if (process.platform === 'darwin') {
+    value = parseOnBattery('darwin', await run('pmset', ['-g', 'batt']));
+  } else {
+    value = parseOnBattery('linux', await run('sh', ['-c', 'cat /sys/class/power_supply/BAT*/status 2>/dev/null']));
+  }
+  powerCache = { at: Date.now(), value };
+  return value;
+}

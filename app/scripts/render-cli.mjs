@@ -58,6 +58,7 @@ export async function renderWithSeed(o) {
       template, config: prep.config, inputs: prep.inputs, params: prep.params, source: { path: path.resolve(o.source), meta, normFrames },
       assets, comp, quality: o.quality || 'final', outFile: path.resolve(o.out), workDir, signal: o.signal,
       onProgress: o.onProgress, log: o.log || ((lvl, msg) => console.log(`[${lvl}] ${msg}`)),
+      pages: o.pages, encoder: o.encoder, batchFrames: o.batchFrames, encoderThreads: o.encoderThreads,
     });
     return { ...result, prep, assets };
   } finally {

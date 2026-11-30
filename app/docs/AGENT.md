@@ -22,41 +22,79 @@ On the server (Railway → Variables) set **`RENDER_MODE`**:
 
 Optional: `AGENT_LEASE_SECONDS` (default 90: a video whose computer goes silent this long goes back into the queue), `AGENT_ONLINE_SECONDS` (default 30), `MAX_OUTPUT_BYTES` (default 4 GB).
 
-## 2. Prepare the computer (once)
+## 2. Connect a computer
 
-It needs the same things as running the Studio locally: **Node.js 22+**, **FFmpeg + ffprobe** on the PATH, and this project.
+In the website click **Render computers → Connect a computer**, give the computer a name and click **Create connection**. The site detects the computer you are on and shows the matching steps. The tabs **Windows | Mac | Other** are always there, because you may be setting up a different computer than the one you browse on.
+
+### Windows: installer
+
+1. The installer `SpeakSharp-Render-Setup.exe` **downloads by itself** when you create the connection (**Download again** is on the page if the browser blocked it). The download address is `INSTALLER_URL` on the server (default: the latest GitHub release of this project).
+2. Open it. Windows may say "Windows protected your PC" because the installer is not code-signed yet: choose **More info → Run anyway**.
+3. The "Connect this computer" page has the connection code filled in (the website copied it to your clipboard); otherwise paste it.
+4. Finish. A quiet helper starts at once and again whenever you sign in to Windows. Nothing else to install: Node, FFmpeg and the browser are inside (about 0.8 to 0.9 GB on disk).
+
+Start menu → *SpeakSharp Render*: **Start rendering**, **Stop rendering (pause)**, **Open log**, **Run speed test**, **Change connection code**, **Uninstall**. You can also uninstall from Windows Settings → Apps. Uninstalling stops the helper, removes this computer from the website's list and deletes every file and the start-up entry. Installing a newer version over the old one keeps the connection and settings.
+
+### Mac: one line in Terminal
+
+The Mac tab shows one line, for example `curl -fsSL https://your-studio.up.railway.app/install/mac.sh | bash -s -- ssc1.…`. Open **Terminal** (Cmd+Space, type *Terminal*), paste it, press Enter. It downloads Node, FFmpeg and the browser into your own folders (no password, no `sudo`), connects, and installs a LaunchAgent so the helper starts at login. Files fetched this way carry no macOS quarantine mark, so there is no "unidentified developer" warning. The page links to the script so you can read it first. Remove it with `bash "$HOME/Library/Application Support/SpeakSharp Render/uninstall.sh"`. **The Mac installer has not yet been run on a real Mac**; if it fails, the Terminal output shows where.
+
+### Other (developers)
+
+You need **Node.js 22+**, **FFmpeg + ffprobe** on the PATH, and this project (`git clone`, `cd app`, `npm ci`, `npx playwright install chromium`). Then use the commands on the *Other* tab, which are the same as:
 
 ```
-git clone https://github.com/Habit10x/ss-studio.git
-cd ss-studio/app
-npm ci
-npx playwright install chromium
+node agent/setup.mjs --code ssc1.… --config ~/.speaksharp-agent/config.json
+AGENT_CONFIG=~/.speaksharp-agent/config.json npm run agent
 ```
 
-## 3. Connect it
+(`STUDIO_URL` + `AGENT_TOKEN` still work for scripts.) The helper's console says `connected to the Studio; waiting for videos to render` and the website shows a green dot.
 
-1. In the website click **Render computers → Connect a computer**, give it a name, **Create connection**.
-2. Copy the command shown (it contains the site address and a one-time token) and run it in a terminal on that computer, for example (PowerShell):
-   ```
-   cd "<your folder>\app"
-   $env:STUDIO_URL="https://your-studio.up.railway.app"; $env:AGENT_TOKEN="ssa_..."; npm run agent
-   ```
-3. The terminal says `connected to the Studio; waiting for videos to render`, and the website shows the computer with a green dot and `Render computers (1 online)`.
+### How the connection works
 
-Now click **Generate** as usual. The job shows **on <computer name>** and renders on that machine. Leave the terminal open while you want it to work; press Ctrl+C to stop.
+* The **connection code** is only the key used once, at setup. It works **once** and is valid for **7 days** (`PAIR_CODE_DAYS`, 1 to 30); until then the computer shows in the list as *waiting for setup* with a **Cancel** button. Setup exchanges it for the **permanent token**, which is stored only in `config.json` on that computer (the server keeps only a hash).
+* **The connection never expires.** It lasts until you uninstall the helper or click **Revoke**, and survives restarts, reboots and upgrades.
+* It ends early if the **website address changes** (a new Railway domain: create a new code) or the **server's data volume is erased**. Changing the website password does not disconnect computers.
+* One code connects one computer, so each can be seen and revoked separately.
+* A helper older than the website allows (`minAgentVersion`) stops and says to install the newest one.
 
-The token is shown only once and only a hash is stored on the server. If you lose it, **Revoke** the computer and create a new connection. Revoking stops it immediately.
+Now click **Generate** as usual. The job shows **on <computer name>** and renders on that machine.
 
 ## What to expect
 
-* **Speed:** the same engine and settings as the server, so the video is identical (the test suite compares frames), just produced by your CPU. A recent desktop renders about 4 to 8 frames per second, so a 15-second video takes roughly a minute.
-* **GPU:** this does **not** use your graphics card. Almost all the time goes into drawing each frame in Chromium, which is CPU work here, and the final encode is software x264 so the result stays identical everywhere. A faster CPU with more cores helps; a GPU does not.
-* **One video at a time** per agent. Run agents on several computers and each takes the next waiting video.
+* **Speed:** the same engine and settings as the server, produced by your computer's CPU. Measured on a 4-thread laptop (Core i3, 8 GB): about **11 frames per second** drawing on one page and about **15** on two pages, so a 15-second video takes roughly 30 to 40 seconds. Faster machines with more cores gain more.
+* **Frames, not only videos, run in parallel.** One video is drawn on several browser pages at once (each frame depends only on its own time, so any page can draw any frame); the frames are handed to the encoder in order. The result is **frame-identical** to drawing on one page (the test suite compares every frame). See *How much of the computer it uses* below.
+* **GPU:** used **only for the final encode** and **only when it is measurably faster**. At first start the helper tests every GPU encoder it finds (Intel Quick Sync, NVIDIA NVENC, AMD AMF, Apple VideoToolbox) with a real encode, runs the speed test, and uses the GPU only if it is at least 10 % faster and the picture scores at least 0.99 (SSIM) against the CPU encode. **On the Core i3 laptop the GPU was not faster end to end** (Quick Sync encodes faster alone, but drawing the frames is the limit), so the CPU encoder is used there. Drawing the frames is not done on the GPU: it is switched off on purpose so the picture does not depend on the graphics driver. If a GPU encode fails the video is silently redone on the CPU. Only Intel Quick Sync has been tested; NVENC, AMF and VideoToolbox are untested.
+* **Several videos at once** if the computer has room (see below); otherwise one at a time. Run helpers on several computers and each takes the next waiting video.
+* Because x264 output depends slightly on how many threads it used, a video rendered here and the same video rendered on the server can differ in a few bytes while every frame looks the same (the average difference between frames measured 0.0000). Text can also be anti-aliased slightly differently on Windows, macOS and Linux, so videos from different operating systems are **not guaranteed pixel-identical**.
 * **Anyone using the website** can queue videos; whichever connected computer is free takes the next one. The agent does not care who asked.
 * **Cancel** works: the agent stops within a couple of seconds and throws its partial work away.
 * **If the computer goes to sleep, loses its connection or crashes** mid-video, the server notices (no report for `AGENT_LEASE_SECONDS`), puts the video back in the queue, and the next free computer (or the server, in `auto` mode) renders it from the start.
 * **Cached downloads:** source videos and fonts are cached in `~/.speaksharp-agent/cache` (checked by checksum), so the second video from the same clip does not download it again.
 * **The server checks every uploaded video** (size 1080×1920, 30 fps, H.264/AAC, duration within one frame) before accepting it, and refuses anything else.
+
+## How much of the computer it uses
+
+The helper never takes more than the **performance level** allows, and it never starts a video the computer cannot hold.
+
+| Level | Share of the CPU threads and memory |
+|---|---|
+| `gentle` | about 25 % |
+| `balanced` (**default**) | about 50 % |
+| `fast` | about 75 % |
+| `maximum` | everything except a safety reserve |
+
+From the level it works out how many **videos at once** (slots) and how many **drawing pages per video**. Examples: a 4-thread, 8 GB laptop on `balanced` runs 1 video on 2 pages; a 16-thread, 32 GB desktop runs 2 videos on 4 pages each.
+
+* **Before every video** it checks free memory (keeping a reserve of at least 768 MB or 8 % of the total for your own programs), free disk space (at least 3 GB), a free slot, and (default) that a laptop is **plugged in**. If something is short it does not take the video; it stays in the queue, or another computer takes it. When memory is only a little short it draws on fewer pages instead of refusing.
+* **While rendering** it watches memory every 2 seconds. If memory gets low it stops taking new videos; if it gets critically low it **hands the newest video back** to the queue (it is rendered later, or by another computer). If a drawing page crashes, that video is retried once on a single page.
+* **A big CSV batch** is never started all at once: the helper takes only as many videos as it has slots, and the rest wait in the website's queue.
+* It runs at **below-normal priority**, so the computer stays usable.
+* **Speed test:** `node agent/agent.mjs --tune ...` (or **Run speed test** in the Start menu of the installed helper) renders a short generated video with different settings and keeps the fastest safe one in `config.json`.
+
+Settings (command line, environment variable or `config.json`): `--performance` / `AGENT_PERFORMANCE`, `--pages` / `AGENT_PAGES`, `--slots` / `AGENT_SLOTS`, `--encoder auto|cpu|gpu` / `AGENT_ENCODER`, `AGENT_ONLY_PLUGGED_IN=0` to render on battery too, `AGENT_LOW_PRIORITY=0`. The server itself uses `RENDER_PAGES`, `RENDER_BATCH_FRAMES`, `RENDER_ENCODER` (defaults: 1, 8, `cpu`, i.e. unchanged).
+
+The memory costs behind these decisions (about 350 MB per video plus 500 MB per page) are measured on one laptop and are estimates; the live memory checks are what actually protect the computer.
 
 ## Security
 

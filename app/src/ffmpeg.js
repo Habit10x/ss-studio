@@ -220,15 +220,63 @@ export function buildAudioPlan({ source, events, total }) {
   return { inputArgs, filter, hasMix: labels.length > 0, mixed: labels.length };
 }
 
+// ---------------------------------------------------------------- video encoder: CPU (x264) or the GPU's H.264 encoder
+export const CPU_ENCODER = { name: 'libx264', label: 'CPU (x264)', pixFmt: 'yuv420p', gpu: false };
+// Quality settings aim at the same look as x264 CRF 20; each is checked by a real test encode before it is ever used.
+const GPU_ENCODERS = {
+  h264_nvenc: { label: 'NVIDIA NVENC', pixFmt: 'yuv420p', args: ['-preset', 'p5', '-tune', 'hq', '-rc', 'vbr', '-cq', '21', '-b:v', '0', '-profile:v', 'high'] },
+  h264_qsv: { label: 'Intel Quick Sync', pixFmt: 'nv12', args: ['-preset', 'slow', '-global_quality', '21', '-profile:v', 'high'] },
+  h264_amf: { label: 'AMD AMF', pixFmt: 'nv12', args: ['-quality', 'quality', '-rc', 'cqp', '-qp_i', '20', '-qp_p', '22', '-profile:v', 'high'] },
+  h264_videotoolbox: { label: 'Apple VideoToolbox', pixFmt: 'yuv420p', args: ['-q:v', '65', '-profile:v', 'high'] },
+};
+const GPU_ORDER = { win32: ['h264_nvenc', 'h264_qsv', 'h264_amf'], darwin: ['h264_videotoolbox'], linux: ['h264_nvenc', 'h264_qsv'] };
+let gpuProbe = null;
+
+/**
+ * Finds a working GPU H.264 encoder, or null. An encoder being listed by FFmpeg proves nothing (the build lists NVENC on
+ * machines without an NVIDIA card), so each candidate must really encode a short 1080x1920 clip with the production
+ * settings. The answer is cached for the life of the process.
+ */
+export function detectGpuEncoder() {
+  gpuProbe ||= (async () => {
+    const listed = (await runProcess(BIN.ffmpeg, ['-hide_banner', '-encoders'], { signal: AbortSignal.timeout(15000) }).catch(() => null))?.stdout || '';
+    for (const name of GPU_ORDER[process.platform] || []) {
+      if (!listed.includes(name)) continue;
+      const e = GPU_ENCODERS[name];
+      const t = await runProcess(BIN.ffmpeg, [
+        '-hide_banner', '-loglevel', 'error', '-nostdin', '-f', 'lavfi', '-i', `testsrc2=size=${VIDEO.width}x${VIDEO.height}:rate=${VIDEO.fps}`,
+        '-frames:v', '20', '-vf', `format=${e.pixFmt}`, '-c:v', name, ...e.args, '-f', 'null', '-',
+      ], { signal: AbortSignal.timeout(30000) }).catch(() => null);
+      if (t && t.code === 0) return { name, ...e, gpu: true };
+    }
+    return null;
+  })();
+  return gpuProbe;
+}
+
+/** Picks the encoder for one video. Previews always use the CPU (tiny and fast); `mode` is cpu | auto | gpu. */
+export async function chooseEncoder(mode, quality = 'final') {
+  if (quality === 'preview' || mode === 'cpu') return { encoder: CPU_ENCODER, note: null };
+  const gpu = await detectGpuEncoder();
+  if (gpu) return { encoder: gpu, note: null };
+  return { encoder: CPU_ENCODER, note: mode === 'gpu' ? 'No working GPU encoder was found, so the CPU encoder is used' : null };
+}
+
 /**
  * Starts FFmpeg reading piped frames. Frames are PNG (final) or JPEG (preview quality).
+ * `video` is the encoder from chooseEncoder (default: x264 on the CPU); `threads` limits x264's threads (0 = automatic).
  * Returns { write(buf), end(), done, failed() }.
  */
-export function startEncoder({ outFile, totalFrames, total, audio, quality = 'final', frameCodec = 'png', signal }) {
+export function startEncoder({ outFile, totalFrames, total, audio, quality = 'final', frameCodec = 'png', signal, video = CPU_ENCODER, threads = 0 }) {
   const preview = quality === 'preview';
+  const gpu = !preview && video.gpu;
   const vf = preview
     ? `scale=${VIDEO.previewWidth}:${VIDEO.previewHeight}:flags=bicubic:out_color_matrix=bt709:out_range=tv,format=yuv420p`
-    : 'scale=flags=accurate_rnd+full_chroma_int:out_color_matrix=bt709:out_range=tv,format=yuv420p';
+    : `scale=flags=accurate_rnd+full_chroma_int:out_color_matrix=bt709:out_range=tv,format=${gpu ? video.pixFmt : 'yuv420p'}`;
+  const videoArgs = gpu
+    // STUDIO_TEST_BREAK_GPU is a test hook: it makes the GPU encode fail so the fallback to x264 can be proven
+    ? ['-c:v', video.name, ...video.args, ...(process.env.STUDIO_TEST_BREAK_GPU === '1' ? ['-studio_test_bad_option', '1'] : []), '-r', String(VIDEO.fps)]
+    : ['-c:v', 'libx264', ...(threads > 0 ? ['-threads', String(threads)] : []), '-preset', preview ? 'veryfast' : 'medium', '-crf', String(preview ? 28 : VIDEO.crf), '-pix_fmt', 'yuv420p', '-r', String(VIDEO.fps)];
   const args = [
     '-hide_banner', '-loglevel', 'error', '-y', '-nostdin',
     '-f', 'image2pipe', '-c:v', frameCodec === 'jpeg' ? 'mjpeg' : 'png', '-framerate', String(VIDEO.fps), '-i', 'pipe:0',
@@ -236,7 +284,7 @@ export function startEncoder({ outFile, totalFrames, total, audio, quality = 'fi
     '-filter_complex', audio.filter,
     '-map', '0:v', '-map', '[aout]',
     '-vf', vf,
-    '-c:v', 'libx264', '-preset', preview ? 'veryfast' : 'medium', '-crf', String(preview ? 28 : VIDEO.crf), '-pix_fmt', 'yuv420p', '-r', String(VIDEO.fps),
+    ...videoArgs,
     '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv',
     '-c:a', 'aac', '-b:a', '192k', '-ar', String(SR), '-ac', '2',
     '-frames:v', String(totalFrames), '-t', total.toFixed(6),

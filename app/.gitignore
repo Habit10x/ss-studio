@@ -8,3 +8,8 @@ samples/*.wav
 inputs/*.mp4
 scripts/acceptance/results/
 app/scripts/acceptance/last-results.json
+
+# installer build output and tools
+installer/.tools/
+installer/stage/
+dist/

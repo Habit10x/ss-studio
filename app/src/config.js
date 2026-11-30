@@ -88,6 +88,22 @@ export const RENDER = {
   leaseSeconds: Math.max(5, Number(process.env.AGENT_LEASE_SECONDS || 90)), // a claimed job returns to the queue if its agent goes silent this long
   onlineSeconds: Math.max(5, Number(process.env.AGENT_ONLINE_SECONDS || 30)),
   maxOutputBytes: Number(process.env.MAX_OUTPUT_BYTES || 4 * 1024 ** 3),
+  pairDays: Math.min(30, Math.max(1, Number(process.env.PAIR_CODE_DAYS || 7))), // how long an unused connection code works (it works once)
+  minAgentVersion: process.env.AGENT_MIN_VERSION || '1.1.0',                                                       // older installed helpers are told to reinstall
+  // where the website's "Download" button points for Windows; set INSTALLER_URL to host the installer elsewhere
+  installerUrl: /^https?:\/\//.test(process.env.INSTALLER_URL || '') ? process.env.INSTALLER_URL : 'https://github.com/Habit10x/ss-studio/releases/latest/download/SpeakSharp-Render-Setup.exe',
+};
+
+// How one video is drawn and encoded on THIS machine. The defaults keep today's behaviour (one page, CPU encoder);
+// the render agent raises them to fit the computer it runs on (agent/governor.mjs).
+const clampInt = (v, def, lo, hi) => { const n = Math.floor(Number(v)); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : def; };
+const encoderMode = String(process.env.RENDER_ENCODER || 'cpu').toLowerCase();
+if (!['cpu', 'auto', 'gpu'].includes(encoderMode)) throw new Error(`RENDER_ENCODER must be cpu, auto or gpu (got "${encoderMode}")`);
+export const PERF = {
+  pages: clampInt(process.env.RENDER_PAGES, 1, 1, 8),            // browser pages drawing frames of ONE video at the same time
+  batchFrames: clampInt(process.env.RENDER_BATCH_FRAMES, 8, 1, 64), // consecutive frames a page takes at a time
+  encoder: encoderMode,                                           // cpu = x264, auto = GPU when a test encode works, gpu = same but warns when none
+  encoderThreads: clampInt(process.env.RENDER_ENCODER_THREADS, 0, 0, 64), // 0 = let FFmpeg decide
 };
 
 export const ENGINE_VERSION = '1.0.0';

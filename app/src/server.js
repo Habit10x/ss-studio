@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { DIRS, PORTS, HOST, IS_LOOPBACK_BIND, PUBLIC, AUTH, SINGLE_PORT, SINGLE_ORIGIN, RENDER, LIMITS, ENGINE_VERSION, BIN } from './config.js';
 import * as auth from './auth.js';
 import * as agents from './agents.js';
+import { agentTarball } from './agent-bundle.js';
 import { ApiError, RenderError } from './errors.js';
 import { uuid, dirSize, listDirs, readJson } from './store.js';
 import { createCompositionServer } from './composition-server.js';
@@ -118,7 +119,7 @@ export function createApp() {
   app.post('/api/auth/logout', (req, res) => { res.set('Set-Cookie', auth.clearCookie()); ok(res, { authenticated: false }); });
   app.get('/login', (req, res) => { res.set('Cache-Control', 'no-store'); res.sendFile(path.join(DIRS.public, 'login.html')); });
   app.use((req, res, next) => {
-    if (auth.isAuthenticated(req) || auth.isOpenPath(req.path) || req.path.startsWith('/api/agent/')) return next(); // /api/agent/* checks its own bearer token
+    if (auth.isAuthenticated(req) || auth.isOpenPath(req.path) || req.path.startsWith('/api/agent/') || req.path.startsWith('/install/')) return next(); // /api/agent/* checks its own bearer token; /install/* is the Mac installer: scripts and helper code, no secrets
     if (req.path.startsWith('/api/')) return res.status(401).json({ ok: false, error: { code: 'UNAUTHENTICATED', message: 'Please log in' } });
     return res.redirect(302, '/login');
   });
@@ -167,9 +168,24 @@ export function createApp() {
   const short = (v, n = 80) => String(v ?? '').slice(0, n);
   app.post('/api/agent/heartbeat', agentAuth, (req, res) => {
     const i = dataFrom(req).info || {};
-    agents.touch(req.agent.id, { os: short(i.os), cpus: Number(i.cpus) || 0, memGb: Number(i.memGb) || 0, node: short(i.node, 20), ffmpeg: short(i.ffmpeg, 60), agentVersion: short(i.agentVersion, 20) });
-    ok(res, { mode: RENDER.mode, leaseSeconds: RENDER.leaseSeconds });
+    agents.touch(req.agent.id, { os: short(i.os), cpus: Number(i.cpus) || 0, memGb: Number(i.memGb) || 0, node: short(i.node, 20), ffmpeg: short(i.ffmpeg, 60), agentVersion: short(i.agentVersion, 20), gpu: short(i.gpu, 40), perf: short(i.perf, 100), busy: Number(i.busy) || 0 });
+    ok(res, { mode: RENDER.mode, leaseSeconds: RENDER.leaseSeconds, minAgentVersion: RENDER.minAgentVersion });
   });
+  // A connection code is redeemed once for the permanent token. No login and no token yet, so it is rate-limited per address.
+  const pairTries = new Map();
+  app.post('/api/agent/pair', async (req, res) => {
+    const now = Date.now();
+    const mine = (pairTries.get(req.ip) || []).filter((t) => now - t < 60_000);
+    mine.push(now);
+    pairTries.set(req.ip, mine);
+    if (pairTries.size > 5000) pairTries.clear();
+    if (mine.length > 10) return res.status(429).json({ ok: false, error: { code: 'TOO_MANY_ATTEMPTS', message: 'Too many attempts. Wait a minute and try again.' } });
+    const r = await agents.redeemPairing(dataFrom(req).secret);
+    if (!r) return res.status(400).json({ ok: false, error: { code: 'PAIR_CODE_INVALID', message: 'This connection code was not accepted. It may already have been used, cancelled or expired.' } });
+    ok(res, r);
+  });
+  // the helper's uninstaller removes this computer from the list
+  app.post('/api/agent/disconnect', agentAuth, async (req, res) => { await agents.revokeAgent(req.agent.id); ok(res, { revoked: true }); });
   app.post('/api/agent/claim', agentAuth, async (req, res) => ok(res, { job: await jobs.claimJob(req.agent) }));
   app.get('/api/agent/assets/:id', agentAuth, async (req, res) => {
     const a = await requireAsset(req.params.id);
@@ -178,6 +194,7 @@ export function createApp() {
   });
   app.post('/api/agent/jobs/:id/progress', agentAuth, async (req, res) => ok(res, await jobs.agentProgress(req.agent, req.params.id, dataFrom(req))));
   app.post('/api/agent/jobs/:id/fail', agentAuth, async (req, res) => ok(res, await jobs.agentFail(req.agent, req.params.id, dataFrom(req))));
+  app.post('/api/agent/jobs/:id/release', agentAuth, async (req, res) => ok(res, await jobs.agentRelease(req.agent, req.params.id, dataFrom(req))));
   app.put('/api/agent/jobs/:id/output', agentAuth, async (req, res) => {
     const tmpDir = path.join(DIRS.data, 'tmp');
     await fs.mkdir(tmpDir, { recursive: true });
@@ -201,10 +218,17 @@ export function createApp() {
     ok(res, { state: job.state, filename: job.output?.filename });
   });
 
+  // ---- Mac installer: a one-line command downloads these (no login: a Terminal has none, and nothing here is secret)
+  const siteOrigin = (req) => PUBLIC.admin?.origin || `${req.protocol}://${req.get('host')}`;
+  const macFile = (name) => path.join(DIRS.root, 'installer', 'mac', name);
+  app.get('/install/mac.sh', async (req, res) => res.set({ 'Content-Type': 'text/x-shellscript; charset=utf-8', 'Cache-Control': 'no-store' }).send((await fs.readFile(macFile('mac.sh'), 'utf8')).replaceAll('__SITE__', siteOrigin(req))));
+  app.get('/install/mac-uninstall.sh', (req, res) => res.set({ 'Content-Type': 'text/x-shellscript; charset=utf-8', 'Cache-Control': 'no-store' }).sendFile(macFile('uninstall.sh')));
+  app.get('/install/agent.tgz', async (req, res) => res.set({ 'Content-Type': 'application/gzip', 'Cache-Control': 'no-store' }).sendFile(await agentTarball()));
+
   // ---- managing render computers from the Studio (these need the normal login)
-  app.get('/api/render-status', async (req, res) => ok(res, { mode: RENDER.mode, agentsOnline: agents.onlineCount(), agents: await agents.listAgents(), queue: jobs.queueStats() }));
+  app.get('/api/render-status', async (req, res) => ok(res, { mode: RENDER.mode, agentsOnline: agents.onlineCount(), agents: await agents.listAgents(), queue: jobs.queueStats(), installerUrl: RENDER.installerUrl, pairDays: RENDER.pairDays }));
   app.get('/api/agents', async (req, res) => ok(res, await agents.listAgents()));
-  app.post('/api/agents', async (req, res) => ok(res, await agents.createAgent(dataFrom(req).name), 201));
+  app.post('/api/agents', async (req, res) => { const b = dataFrom(req); ok(res, b.pairing ? await agents.createPairing(b.name) : await agents.createAgent(b.name), 201); });
   app.delete('/api/agents/:id', async (req, res) => { await agents.revokeAgent(req.params.id); ok(res, { revoked: true }); });
 
   // ---- templates

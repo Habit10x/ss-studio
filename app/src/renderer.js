@@ -6,11 +6,11 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
-import { VIDEO, LIMITS, CHROMIUM_NO_SANDBOX, SINGLE_PORT } from './config.js';
+import { VIDEO, LIMITS, PERF, CHROMIUM_NO_SANDBOX, SINGLE_PORT } from './config.js';
 import { EMBEDDED_LOCAL_HOST } from './composition-server.js';
 import { RenderError, CancelledError } from './errors.js';
 import { moveFileAtomic, redactUrl } from './store.js';
-import { spoolFrames, extractFrame, buildAudioPlan, startEncoder, verifyOutput, frameName } from './ffmpeg.js';
+import { spoolFrames, extractFrame, buildAudioPlan, startEncoder, verifyOutput, frameName, chooseEncoder } from './ffmpeg.js';
 
 // ---------------------------------------------------------------- browser lifecycle
 let browserPromise = null;
@@ -166,6 +166,62 @@ async function capture(cdp, quality) {
 }
 
 const noopLog = () => {};
+
+const drawError = (e, i) => {
+  const msg = firstLine(e);
+  return new RenderError(/crash|closed|disconnected|Target page/i.test(msg) ? 'BROWSER_CRASHED' : 'TEMPLATE_ERROR', `renderAt failed at frame ${i}: ${msg}`);
+};
+
+/**
+ * Draws all frames with several pages at once. A frame is a pure function of its number, so any page can draw any
+ * frame: pages take small batches of consecutive frames from a shared counter, finished frames wait in a bounded
+ * buffer, and ONE writer hands them to the encoder strictly in order. The output is the same as drawing them one by one.
+ */
+async function drawParallel({ workers, totalFrames, batch, quality, signal, encoder, onProgress, checkpointAt, layout }) {
+  const windowFrames = workers.length * batch * 2; // frames claimed but not yet written: bounds memory
+  let nextStart = 0;
+  let written = 0;
+  let failure = null;
+  const ready = new Map();
+  let gate = Promise.withResolvers();
+  const changed = () => gate.promise;
+  const notify = () => { const old = gate; gate = Promise.withResolvers(); old.resolve(); };
+  const fail = (e) => { failure ||= e; notify(); };
+
+  const draw = async (w) => {
+    while (!failure) {
+      while (!failure && nextStart < totalFrames && nextStart - written >= windowFrames) await changed();
+      if (failure || nextStart >= totalFrames) return;
+      const start = nextStart;
+      const end = Math.min(totalFrames, start + batch);
+      nextStart = end;
+      for (let i = start; i < end; i++) {
+        if (signal?.aborted) throw new CancelledError();
+        if (failure) return;
+        await w.page.evaluate((n) => window.__runner.renderFrame(n), i).catch((e) => { throw drawError(e, i); });
+        if (checkpointAt.has(i)) {
+          const name = checkpointAt.get(i);
+          for (const x of await w.page.evaluate((n) => window.__runner.checkLayout(n), name)) layout.set(x.message, x);
+        }
+        ready.set(i, await capture(w.cdp, quality));
+        notify();
+      }
+    }
+  };
+  const write = async () => {
+    for (let i = 0; i < totalFrames; i++) {
+      while (!ready.has(i)) { if (failure) return; await changed(); }
+      const buf = ready.get(i);
+      ready.delete(i);
+      await encoder.write(buf);
+      written = i + 1;
+      notify();
+      onProgress({ phase: 'render', frame: written, total: totalFrames });
+    }
+  };
+  await Promise.all([write(), ...workers.map(draw)].map((p) => p.catch(fail)));
+  if (failure) throw failure;
+}
 // fs.rm retries EBUSY / EPERM / ENOTEMPTY itself, which matters on Windows while antivirus or a dying process holds a file
 const RM_RETRY = { recursive: true, force: true, maxRetries: 12, retryDelay: 250 };
 
@@ -179,6 +235,18 @@ const RM_RETRY = { recursive: true, force: true, maxRetries: 12, retryDelay: 250
  * @param o.assets { id: {id, kind, path, mime, name, family?, weight?, style?, meta?} }
  */
 export async function renderVideo(o) {
+  try { return await renderVideoOnce(o); } catch (e) {
+    // A GPU encoder can fail where the test encode passed (driver, power state). Never fail the video for that: redo it on the CPU.
+    const mode = o.encoder ?? PERF.encoder;
+    if (e?.code === 'ENCODE_FAILED' && !o.signal?.aborted && mode !== 'cpu' && (await chooseEncoder(mode, o.quality || 'final')).encoder.gpu) {
+      (o.log || noopLog)('warn', 'The GPU encoder failed; redoing this video with the CPU encoder');
+      return renderVideoOnce({ ...o, encoder: 'cpu' });
+    }
+    throw e;
+  }
+}
+
+async function renderVideoOnce(o) {
   const { template, config, inputs, params, source, assets, comp, quality = 'final', outFile, workDir, signal } = o;
   const log = o.log || noopLog;
   const onProgress = o.onProgress || (() => {});
@@ -187,7 +255,8 @@ export async function renderVideo(o) {
   const framesDir = path.join(workDir, 'frames');
   const tmpOut = path.join(workDir, 'output.tmp.mp4');
   const blocked = [];
-  let context; let encoder;
+  const contexts = [];
+  let encoder;
   try {
     onProgress({ phase: 'decode', frame: 0, total: 0 });
     const estFrames = source.normFrames || Math.round(source.meta.duration * VIDEO.fps);
@@ -204,7 +273,7 @@ export async function renderVideo(o) {
     onProgress({ phase: 'prepare', frame: 0, total: 0 });
     const browser = await getBrowser();
     const opened = await openPage(browser, comp, token, log, blocked);
-    context = opened.context;
+    contexts.push(opened.context);
     const { page, info } = opened;
     for (const w of info.warnings || []) log('warn', w);
 
@@ -221,21 +290,46 @@ export async function renderVideo(o) {
     });
     log('info', `Rendering ${totalFrames} frames (${total.toFixed(2)}s), ${audio.mixed} audio track(s) mixed${quality === 'preview' ? ', preview quality' : ''}`);
 
-    encoder = startEncoder({ outFile: tmpOut, totalFrames, total, audio, quality, frameCodec: quality === 'preview' ? 'jpeg' : 'png', signal });
-    const cdp = await context.newCDPSession(page);
+    const choice = await chooseEncoder(o.encoder ?? PERF.encoder, quality);
+    if (choice.note) log('warn', choice.note);
+    if (choice.encoder.gpu) log('info', `Encoding on the GPU (${choice.encoder.label})`);
+    encoder = startEncoder({ outFile: tmpOut, totalFrames, total, audio, quality, frameCodec: quality === 'preview' ? 'jpeg' : 'png', signal, video: choice.encoder, threads: o.encoderThreads ?? PERF.encoderThreads });
+    const cdp = await contexts[0].newCDPSession(page);
     const checkpointAt = new Map(info.checkpoints.map((c) => [Math.round(c.t * VIDEO.fps), c.name]));
     const layout = new Map();
-    for (let i = 0; i < totalFrames; i++) {
-      if (signal?.aborted) throw new CancelledError();
-      await page.evaluate((n) => window.__runner.renderFrame(n), i).catch((e) => { throw new RenderError('TEMPLATE_ERROR', `renderAt failed at frame ${i}: ${firstLine(e)}`); });
-      if (checkpointAt.has(i)) {
-        const name = checkpointAt.get(i);
-        for (const w of await page.evaluate((n) => window.__runner.checkLayout(n), name)) layout.set(w.message, w);
+    const batch = o.batchFrames ?? PERF.batchFrames;
+    const workers = [{ page, cdp }];
+    const wanted = Math.max(1, Math.min(o.pages ?? PERF.pages, Math.ceil(totalFrames / batch)));
+    if (wanted > 1) {
+      const seen = new Set();
+      const dedupe = (lvl, msg) => { if (!seen.has(msg)) { seen.add(msg); log(lvl, msg); } };
+      const extra = await Promise.allSettled(Array.from({ length: wanted - 1 }, () => openPage(browser, comp, token, dedupe, blocked)));
+      for (const r of extra) {
+        if (r.status !== 'fulfilled') { log('warn', `Could not open another drawing page (${firstLine(r.reason)}); using fewer`); continue; }
+        contexts.push(r.value.context);
+        if (r.value.info.totalFrames !== totalFrames) throw new RenderError('TEMPLATE_ERROR', 'The template gave a different length on a second page; it must not depend on anything but the render settings');
+        workers.push({ page: r.value.page, cdp: await r.value.context.newCDPSession(r.value.page) });
       }
-      await encoder.write(await capture(cdp, quality));
-      onProgress({ phase: 'render', frame: i + 1, total: totalFrames });
     }
-    blocked.push(...(await page.evaluate(() => window.__runner.violations())));
+    if (workers.length > 1) {
+      log('info', `Drawing frames on ${workers.length} pages at once (batches of ${batch})`);
+      await drawParallel({ workers, totalFrames, batch, quality, signal, encoder, onProgress, checkpointAt, layout });
+    } else {
+      for (let i = 0; i < totalFrames; i++) {
+        if (signal?.aborted) throw new CancelledError();
+        await page.evaluate((n) => window.__runner.renderFrame(n), i).catch((e) => { throw drawError(e, i); });
+        if (checkpointAt.has(i)) {
+          const name = checkpointAt.get(i);
+          for (const w of await page.evaluate((n) => window.__runner.checkLayout(n), name)) layout.set(w.message, w);
+        }
+        await encoder.write(await capture(cdp, quality));
+        onProgress({ phase: 'render', frame: i + 1, total: totalFrames });
+      }
+    }
+    for (const w of workers) blocked.push(...(await w.page.evaluate(() => window.__runner.violations())));
+    const blockedUnique = [...new Set(blocked)];
+    blocked.length = 0;
+    blocked.push(...blockedUnique);
     onProgress({ phase: 'encode', frame: totalFrames, total: totalFrames });
     encoder.end();
     const enc = await encoder.done;
@@ -249,7 +343,7 @@ export async function renderVideo(o) {
     if (blocked.length) log('warn', `${blocked.length} outbound request(s) from the template were blocked: ${[...new Set(blocked)].slice(0, 5).join(', ')}`);
     const layoutWarnings = [...layout.values()];
     layoutWarnings.forEach((w) => log('warn', w.message));
-    return { outFile, info: verify.info, totalFrames, duration: total, layoutWarnings, blockedRequests: blocked, warnings: [...(info.warnings || []), ...ev.warnings], ms: Math.round(performance.now() - t0), segments: info.segments };
+    return { outFile, info: verify.info, totalFrames, duration: total, layoutWarnings, blockedRequests: blocked, warnings: [...(info.warnings || []), ...ev.warnings], ms: Math.round(performance.now() - t0), segments: info.segments, pages: workers.length, encoder: choice.encoder.label };
   } catch (e) {
     // Wait for FFmpeg to really exit: on Windows a file it still holds cannot be deleted, which used to leave
     // output.tmp.mp4 behind after a cancel.
@@ -257,7 +351,7 @@ export async function renderVideo(o) {
     throw e;
   } finally {
     comp.drop(token);
-    await context?.close().catch(() => {});
+    await Promise.all(contexts.map((c) => c.close().catch(() => {})));
     await fs.rm(framesDir, RM_RETRY).catch(() => {});
     await fs.rm(tmpOut, RM_RETRY).catch(() => {});
   }

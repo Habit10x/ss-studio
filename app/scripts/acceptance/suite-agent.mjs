@@ -6,12 +6,18 @@ import { spawn } from 'node:child_process';
 import { chromium } from 'playwright';
 import { APP, SAMPLES, Api, startServer, assert, eq, sleep, waitJob } from './harness.mjs';
 import { ffprobeJson, frameHashes, decodeFrames, diffPng } from './lib.mjs';
+import { detectGpuEncoder } from '../../src/ffmpeg.js';
+import { ssim } from '../perf-bench.mjs';
+import { decodeCode } from '../../public/connection-code.js';
+import { spawnSync } from 'node:child_process';
 
 const PW = 'agent suite password 1';
 const INPUTS = { number: '001', hookHtml: '', challengeHtml: 'Rendered on another computer' };
 
-function startAgent({ url, token, name, cache }) {
-  const child = spawn(process.execPath, [path.join(APP, 'agent', 'agent.mjs'), '--url', url, '--token', token, '--name', name, '--cache', cache, '--poll-ms', '400'], { cwd: APP, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+const AMPLE_MEMORY = path.join(os.tmpdir(), `ss-agent-suite-free-mb-${process.pid}.txt`);
+function startAgent({ url, token, name, cache, extraEnv = {} }) {
+  fs.writeFileSync(AMPLE_MEMORY, '8000');
+  const child = spawn(process.execPath, [path.join(APP, 'agent', 'agent.mjs'), '--url', url, '--token', token, '--name', name, '--cache', cache, '--poll-ms', '400'], { cwd: APP, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env, AGENT_ONLY_PLUGGED_IN: '0', AGENT_TEST_FREE_MB_FILE: AMPLE_MEMORY, ...extraEnv } });
   let out = '';
   child.stdout.on('data', (d) => { out += d; });
   child.stderr.on('data', (d) => { out += d; });
@@ -25,13 +31,15 @@ function startAgent({ url, token, name, cache }) {
 }
 async function until(fn, { timeoutMs = 60000, everyMs = 300, what = 'condition' } = {}) {
   const end = Date.now() + timeoutMs;
-  for (;;) { const v = await fn(); if (v) return v; if (Date.now() > end) throw new Error(`timed out waiting for ${what}`); await sleep(everyMs); }
+  for (;;) { const v = await fn(); if (v) return v; if (Date.now() > end) throw new Error(`timed out waiting for ${what}${until.context ? `
+--- agent output (end) ---
+${until.context().slice(-900)}` : ''}`); await sleep(everyMs); }
 }
 
-export async function agent({ test }) {
+export async function agent({ test, notDone }) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-agent-suite-'));
   const cache = path.join(root, 'agent-cache');
-  const S = await startServer({ dir: path.join(root, 'S'), port: 3180, compPort: 3181, env: { RENDER_MODE: 'agent', STUDIO_PASSWORD: PW, AGENT_LEASE_SECONDS: '8', AGENT_ONLINE_SECONDS: '6' } });
+  const S = await startServer({ dir: path.join(root, 'S'), port: 3180, compPort: 3181, env: { RENDER_MODE: 'agent', STUDIO_PASSWORD: PW, AGENT_LEASE_SECONDS: '8', AGENT_ONLINE_SECONDS: '6', INSTALLER_URL: 'http://installer.invalid/SpeakSharp-Render-Setup.exe' } });
   const web = new Api(S.base);
   const login = await web.post('/api/auth/login', { password: PW });
   assert(login.ok, 'login');
@@ -83,6 +91,7 @@ export async function agent({ test }) {
 
     await test('AGENT', 'a connected computer claims the waiting job, reports progress, renders on its own machine and uploads a verified MP4', async () => {
       A1 = startAgent({ url: S.base, token: t1.token, name: 'Test PC', cache });
+      until.context = () => A1.output();
       await until(async () => (await web.get('/api/render-status')).data.agentsOnline === 1, { timeoutMs: 90000, what: 'the agent to come online' });
       const status = (await web.get('/api/render-status')).data;
       assert(status.agents[0].online && status.agents[0].info?.cpus > 0 && status.agents[0].info.ffmpeg, `agent details reported: ${JSON.stringify(status.agents[0].info)}`);
@@ -131,37 +140,73 @@ export async function agent({ test }) {
       } finally { await C.stop(); }
     });
 
-    await test('AGENT', 'UI: "Render computers" shows connected computers, creates a one-time connection command, and revokes', async () => {
+    await test('AGENT', 'UI: "Render computers" detects the computer: Windows gets the installer download and a code, Mac gets one line for Terminal; codes can be cancelled', async () => {
       const browser = await chromium.launch();
-      const ctx = await browser.newContext({ viewport: { width: 1400, height: 1000 } });
-      await ctx.addCookies([{ name: 'ss_session', value: web.defaultHeaders.cookie.split('=')[1], url: S.base }]);
-      const page = await ctx.newPage();
-      page.on('dialog', (d) => d.accept());
-      const problems = [];
-      page.on('console', (m) => { if (m.type() === 'error' && !/401/.test(m.text())) problems.push(m.text()); });
-      try {
+      const WIN_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
+      const MAC_UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
+      const open = async (ua, platform) => {
+        const ctx = await browser.newContext({ viewport: { width: 1400, height: 1000 }, userAgent: ua });
+        await ctx.addCookies([{ name: 'ss_session', value: web.defaultHeaders.cookie.split('=')[1], url: S.base }]);
+        await ctx.addInitScript((p) => { Object.defineProperty(Navigator.prototype, 'platform', { get: () => p }); Object.defineProperty(Navigator.prototype, 'userAgentData', { get: () => undefined }); }, platform);
+        const hits = [];
+        await ctx.route('http://installer.invalid/**', (r) => { hits.push(r.request().url()); r.fulfill({ status: 200, headers: { 'content-type': 'application/octet-stream', 'content-disposition': 'attachment; filename=SpeakSharp-Render-Setup.exe' }, body: 'x' }); });
+        const page = await ctx.newPage();
+        page.on('dialog', (d) => d.accept());
+        const problems = [];
+        page.on('console', (m) => { if (m.type() === 'error' && !/401|installer\.invalid|Failed to load resource/.test(m.text())) problems.push(m.text()); });
         await page.goto(S.base);
         await page.waitForSelector('.ws:not(.hidden) #tplList .item', { timeout: 60000 });
         await page.waitForFunction(() => /1 online/.test(document.getElementById('rendBtn').textContent), null, { timeout: 30000 });
         await page.locator('#rendBtn').click();
         await page.waitForSelector('.modal table');
-        const row = page.locator('.modal tbody tr', { hasText: 'Test PC' });
+        return { page, hits, problems };
+      };
+      try {
+        const w = await open(WIN_UA, 'Win32');
+        const row = w.page.locator('.modal tbody tr', { hasText: 'Test PC' });
         assert(await row.locator('.dot.on').count() === 1, 'Test PC shows online');
-        assert(/Mode: agent/.test(await page.locator('.modal .note').first().innerText()), 'mode explained');
-        await page.locator('.modal input').fill('Second PC');
-        await page.locator('.modal button', { hasText: 'Create connection' }).click();
-        await page.waitForSelector('.modal textarea');
-        const n = await page.locator('.modal textarea').count();
-        const cmds = [];
-        for (let i = 0; i < n; i++) cmds.push(await page.locator('.modal textarea').nth(i).inputValue());
-        assert(cmds.length === 2 && cmds.every((c) => c.includes('ssa_') && c.includes(S.base) && /npm run agent/.test(c)), 'commands contain the site address and the one-time token');
-        await page.locator('.modal button', { hasText: 'Done' }).click();
-        await page.waitForSelector('.modal tbody tr:has-text("Second PC")');
-        await page.locator('.modal tbody tr', { hasText: 'Second PC' }).locator('button', { hasText: 'Revoke' }).click();
-        await page.waitForFunction(() => !document.querySelector('.modal')?.innerText.includes('Second PC'), null, { timeout: 15000 });
-        assert(problems.length === 0, `console errors: ${problems.join(' | ')}`);
+        assert(/Mode: agent/.test(await w.page.locator('.modal .note').first().innerText()), 'mode explained');
+        await w.page.locator('.modal input').fill('Second PC');
+        await w.page.locator('.modal button', { hasText: 'Create connection' }).click();
+        await w.page.waitForSelector('.modal .tabs');
+        assert(/Windows/.test(await w.page.locator('.modal .tabs button.active').innerText()), 'Windows tab is chosen for a Windows computer');
+        await until(() => w.hits.length > 0, { timeoutMs: 8000, what: 'the installer download to start by itself' });
+        eq(w.hits[0], 'http://installer.invalid/SpeakSharp-Render-Setup.exe', 'the download address');
+        const code = await w.page.locator('.modal textarea').first().inputValue();
+        const d = decodeCode(code);
+        eq(d.url, new URL(S.base).origin, 'the code names this Studio');
+        eq(d.name, 'Second PC', 'the code names the computer');
+        assert(!/ssa_/.test(await w.page.locator('.modal').innerText()) && !code.includes('ssa_'), 'the permanent token is never shown');
+        assert(/Connect this computer/.test(await w.page.locator('.modal').innerText()), 'Windows steps are shown');
+        await w.page.locator('.modal .tabs button', { hasText: 'Mac' }).click();
+        await w.page.waitForFunction(() => document.querySelector('.modal textarea')?.value.startsWith('curl'), null, { timeout: 10000 });
+        const mac = await w.page.locator('.modal textarea').first().inputValue();
+        assert(mac.startsWith('curl -fsSL ' + S.base + '/install/mac.sh | bash -s -- ssc1.'), 'Mac tab: one curl line with the code');
+        await w.page.locator('.modal .tabs button', { hasText: 'Other' }).click();
+        await w.page.waitForFunction(() => /agent\/setup\.mjs --code ssc1\./.test(document.querySelector('.modal textarea')?.value || ''), null, { timeout: 10000 });
+        assert((await w.page.locator('.modal textarea').count()) === 2 && /agent\/setup\.mjs --code ssc1\./.test(await w.page.locator('.modal textarea').first().inputValue()), 'Other tab: manual commands');
+        await w.page.locator('.modal button', { hasText: 'Done' }).click();
+        await w.page.waitForSelector('.modal tbody tr:has-text("Second PC")');
+        const pend = w.page.locator('.modal tbody tr', { hasText: 'Second PC' });
+        assert(/waiting for setup/.test(await pend.innerText()) && /works once/.test(await pend.innerText()), 'a code nobody used yet is listed as waiting, with its expiry');
+        await pend.locator('button', { hasText: 'Cancel' }).click();
+        await w.page.waitForFunction(() => !document.querySelector('.modal')?.innerText.includes('Second PC'), null, { timeout: 15000 });
+        assert(w.problems.length === 0, `console errors: ${w.problems.join(' | ')}`);
+
+        const m = await open(MAC_UA, 'MacIntel');
+        await m.page.locator('.modal input').fill('Mac mini');
+        await m.page.locator('.modal button', { hasText: 'Create connection' }).click();
+        await m.page.waitForSelector('.modal .tabs');
+        assert(/Mac/.test(await m.page.locator('.modal .tabs button.active').innerText()), 'Mac tab is chosen for a Mac');
+        assert((await m.page.locator('.modal textarea').first().inputValue()).includes('| bash -s -- ssc1.'), 'the Terminal line is shown');
+        await sleep(1500);
+        eq(m.hits.length, 0, 'no installer download is started for a Mac');
+        assert(/Terminal/.test(await m.page.locator('.modal').innerText()), 'Terminal instructions are shown');
+        assert(m.problems.length === 0, `console errors: ${m.problems.join(' | ')}`);
+        const pm = (await web.get('/api/agents')).data.find((x) => x.name === 'Mac mini');
+        await web.del(`/api/agents/${pm.id}`);
       } finally { await browser.close(); }
-      return 'list, connect, revoke';
+      return 'Windows: download + code; Mac: one line; cancel works';
     });
 
     await test('AGENT', 'cancelling a video that an agent is rendering stops the agent; the agent keeps working for the next job', async () => {
@@ -228,6 +273,133 @@ export async function agent({ test }) {
       assert(j3.state === 'failed' && /reported a problem/.test(j3.error.message), 'and the website shows it');
       return 'verification, ownership, checksums';
     });
+  // ---- connection codes, the installed helper's setup, disconnect, version check, Mac install files
+  await test('PAIR', 'a connection code works once: wrong, reused, cancelled and expired codes are refused; the token is only returned to the one who redeems it', async () => {
+    const pairUrl = `${S.base}/api/agent/pair`;
+    const redeem = (secret) => fetch(pairUrl, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ secret }) });
+    const c1 = (await web.post('/api/agents', { name: 'Code PC', pairing: true })).data;
+    assert(c1.secret && !c1.token, 'creating a connection returns a code secret, never a token');
+    const list = JSON.stringify((await web.get('/api/agents')).data);
+    assert(!list.includes(c1.secret) && /waiting|pending/.test(list), 'the secret is not listed; the computer is listed as waiting');
+    const disk = fs.readFileSync(path.join(S.dataDir, 'agents.json'), 'utf8');
+    assert(!disk.includes(c1.secret), 'only a hash of the secret is stored');
+    const days = (new Date(c1.expiresAt) - Date.now()) / 86400000;
+    assert(days > 6.9 && days <= 7.01, `valid for about 7 days (${days.toFixed(2)})`);
+    const ok = await (await redeem(c1.secret)).json();
+    assert(ok.ok && ok.data.token.startsWith('ssa_') && ok.data.name === 'Code PC', 'the right secret returns the permanent token');
+    eq((await raw('POST', '/api/agent/heartbeat', ok.data.token, { info: {} })).status, 200, 'that token works');
+    eq((await redeem(c1.secret)).status, 400, 'the same code cannot be used twice');
+    eq((await redeem('A'.repeat(32))).status, 400, 'a wrong secret is refused');
+    eq((await redeem('short')).status, 400, 'a malformed secret is refused');
+    const c2 = (await web.post('/api/agents', { name: 'Cancelled PC', pairing: true })).data;
+    await web.del(`/api/agents/${c2.id}`);
+    eq((await redeem(c2.secret)).status, 400, 'a cancelled code is refused');
+    const c3 = (await web.post('/api/agents', { name: 'Expired PC', pairing: true })).data;
+    const file = path.join(S.dataDir, 'agents.json');
+    const j = JSON.parse(fs.readFileSync(file, 'utf8'));
+    j.pending.find((p) => p.id === c3.id).expiresAt = new Date(Date.now() - 1000).toISOString();
+    fs.writeFileSync(file, JSON.stringify(j));
+    eq((await redeem(c3.secret)).status, 400, 'an expired code is refused');
+    state.codePc = ok.data;
+    return 'once, 7 days, refused when wrong / reused / cancelled / expired';
+  });
+
+  await test('PAIR', 'the installed helper: setup turns a code into config.json, the helper then connects with only that file, renders a video, and --disconnect removes it from the Studio', async () => {
+    const dir = fs.mkdtempSync(path.join(root, 'helper-'));
+    const cfg = path.join(dir, 'config.json');
+    const c = (await web.post('/api/agents', { name: 'Installed PC', pairing: true })).data;
+    const code = (await import('../../public/connection-code.js')).encodeCode({ url: S.base, secret: c.secret, name: c.name, id: c.id });
+    const setup = (args) => spawnSync(process.execPath, [path.join(APP, 'agent', 'setup.mjs'), ...args, '--config', cfg], { encoding: 'utf8' });
+    const bad = setup(['--code', 'ssc1.not-a-code']);
+    eq(bad.status, 2, 'a bad code fails');
+    assert(/not a valid connection code/.test(fs.readFileSync(path.join(dir, 'logs', 'setup-error.txt'), 'utf8')), 'the reason is written for the installer to show');
+    fs.writeFileSync(path.join(dir, 'pairing.txt'), code);
+    const good = setup(['--code-file', path.join(dir, 'pairing.txt')]);
+    eq(good.status, 0, `setup succeeds: ${good.stderr}`);
+    const saved = JSON.parse(fs.readFileSync(cfg, 'utf8'));
+    assert(saved.token.startsWith('ssa_') && saved.url === new URL(S.base).origin && saved.name === 'Installed PC', 'config.json holds the address, token and name');
+    eq(setup(['--code-file', path.join(dir, 'pairing.txt')]).status, 2, 'running setup again with the same (used) code fails');
+    const child = spawn(process.execPath, [path.join(APP, 'agent', 'agent.mjs'), '--config', cfg, '--cache', path.join(dir, 'cache'), '--poll-ms', '400'], { cwd: APP, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env, AGENT_ONLY_PLUGGED_IN: '0', AGENT_TEST_FREE_MB_FILE: AMPLE_MEMORY, AGENT_LOG: path.join(dir, 'logs', 'agent.log') } });
+    let out = ''; child.stdout.on('data', (d) => { out += d; }); child.stderr.on('data', (d) => { out += d; });
+    try {
+      await until(async () => (await web.get('/api/render-status')).data.agents.some((a) => a.name === 'Installed PC' && a.online), { timeoutMs: 90000, what: 'the installed helper to come online' });
+      const id = await mkJob(web, shortAsset);
+      const job = await until(async () => { const x = (await web.get(`/api/jobs/${id}`)).data; return ['completed', 'failed', 'cancelled'].includes(x.state) ? x : null; }, { timeoutMs: 180000, everyMs: 250, what: 'the installed helper to render' });
+      eq(job.state, 'completed', `rendered (${job.error?.message})`);
+      eq(job.output.agent, 'Installed PC', 'rendered by the installed helper');
+      assert(fs.existsSync(path.join(dir, 'logs', 'agent.log')) && /connected to the Studio/.test(fs.readFileSync(path.join(dir, 'logs', 'agent.log'), 'utf8')), 'it wrote its log file');
+    } finally {
+      if (process.platform === 'win32') spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }); else child.kill('SIGKILL');
+      await sleep(1500);
+    }
+    const gone = spawnSync(process.execPath, [path.join(APP, 'agent', 'agent.mjs'), '--disconnect', '--config', cfg], { encoding: 'utf8' });
+    eq(gone.status, 0, `disconnect exits cleanly: ${gone.stderr}`);
+    assert(!(await web.get('/api/agents')).data.some((a) => a.name === 'Installed PC'), 'the Studio no longer lists the computer');
+    eq((await raw('POST', '/api/agent/heartbeat', saved.token, { info: {} })).status, 401, 'its token stops working');
+    return 'code -> config.json -> online -> rendered -> disconnected';
+  });
+
+  await test('PAIR', 'only one copy of the installed helper runs, and a helper older than the Studio requires stops instead of misbehaving', async () => {
+    const dir = fs.mkdtempSync(path.join(root, 'single-'));
+    const tk = (await web.post('/api/agents', { name: 'Single PC' })).data;
+    const env = { ...process.env, AGENT_ONLY_PLUGGED_IN: '0', AGENT_TEST_FREE_MB_FILE: AMPLE_MEMORY, AGENT_SINGLE: '1', USERNAME: `suite${process.pid}` };
+    const first = startAgent({ url: S.base, token: tk.token, name: 'Single PC', cache: path.join(dir, 'c1'), extraEnv: env });
+    try {
+      await until(async () => (await web.get('/api/render-status')).data.agents.some((a) => a.name === 'Single PC' && a.online), { timeoutMs: 90000, what: 'the first copy' });
+      const second = startAgent({ url: S.base, token: tk.token, name: 'Single PC', cache: path.join(dir, 'c2'), extraEnv: env });
+      await until(() => second.child.exitCode !== null, { timeoutMs: 30000, what: 'the second copy to exit' });
+      eq(second.child.exitCode, 0, 'the second copy exits quietly');
+      assert(/already running/.test(second.output()), 'and says why');
+    } finally { await first.stop(); await web.del(`/api/agents/${tk.id}`); }
+    const Old = await startServer({ dir: path.join(root, 'Old'), port: 3190, compPort: 3191, env: { RENDER_MODE: 'agent', AGENT_MIN_VERSION: '99.0.0' } });
+    try {
+      const oa = new Api(Old.base);
+      const t = (await oa.post('/api/agents', { name: 'Old PC' })).data;
+      const old = startAgent({ url: Old.base, token: t.token, name: 'Old PC', cache: path.join(dir, 'c3') });
+      await until(() => old.child.exitCode !== null, { timeoutMs: 90000, what: 'the old helper to stop' });
+      eq(old.child.exitCode, 3, 'exit code 3 = too old');
+      assert(/too old for this Studio/.test(old.output()), 'it says to install the newest version');
+    } finally { await Old.stop(); }
+    return 'one copy only; too-old helper stops';
+  });
+
+  await test('MAC', 'the Mac install files are served without a login: a valid bash script naming this Studio, an uninstall script, and a helper bundle that contains what the helper imports', async () => {
+    const anon = new Api(S.base);
+    const sh = await fetch(`${S.base}/install/mac.sh`);
+    eq(sh.status, 200, 'mac.sh needs no login');
+    const script = await sh.text();
+    assert(script.startsWith('#!/bin/bash') && script.includes(`SITE="${new URL(S.base).origin}"`) && !script.includes('__SITE__'), 'it names this Studio');
+    assert(/shasum -a 256 -c/.test(script) && /launchctl bootstrap/.test(script) && /KeepAlive/.test(script), 'it verifies the Node download and installs a LaunchAgent');
+    const f = path.join(root, 'mac.sh'); fs.writeFileSync(f, script);
+    const syntax = spawnSync('bash', ['-n', f], { encoding: 'utf8' });
+    eq(syntax.status, 0, `bash -n: ${syntax.stderr}`);
+    const un = await fetch(`${S.base}/install/mac-uninstall.sh`);
+    eq(un.status, 200, 'uninstall script is served');
+    const uf = path.join(root, 'mac-uninstall.sh'); fs.writeFileSync(uf, await un.text());
+    eq(spawnSync('bash', ['-n', uf], { encoding: 'utf8' }).status, 0, 'uninstall script is valid bash');
+    const tgz = await fetch(`${S.base}/install/agent.tgz`);
+    eq(tgz.status, 200, 'the helper bundle is served');
+    const bundle = path.join(root, 'agent.tgz'); fs.writeFileSync(bundle, Buffer.from(await tgz.arrayBuffer()));
+    const dir = path.join(root, 'bundle'); fs.mkdirSync(dir, { recursive: true });
+    const untar = spawnSync('tar', ['-xzf', path.basename(bundle), '-C', path.basename(dir)], { cwd: path.dirname(bundle), encoding: 'utf8' }); // relative names: GNU tar on Windows mistakes "C:" for a host
+    eq(untar.status, 0, `the bundle unpacks: ${untar.stderr}`);
+    for (const p of ['agent/launch.mjs', 'agent/setup.mjs', 'agent/agent.mjs', 'src/renderer.js', 'public/connection-code.js', 'composition/runner.html', 'node_modules/playwright-core/cli.js', 'seed']) assert(fs.existsSync(path.join(dir, p)), `bundle contains ${p}`);
+    const run = spawnSync(process.execPath, [path.join(dir, 'agent', 'setup.mjs'), '--code', 'ssc1.bad', '--config', path.join(dir, 'c.json')], { encoding: 'utf8' });
+    eq(run.status, 2, 'the unpacked helper runs on its own (its imports all resolve)');
+    assert(/not a valid connection code/.test(run.stderr), 'and gives the right message');
+    assert(!fs.existsSync(path.join(dir, 'data')) && !fs.existsSync(path.join(dir, '.env')), 'no data or secrets are in the bundle');
+    void anon;
+    return 'scripts valid, bundle complete';
+  });
+
+  await test('PAIR', 'guessing connection codes is rate-limited', async () => {
+    const redeem = (secret) => fetch(`${S.base}/api/agent/pair`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ secret }) });
+    let limited = false;
+    for (let i = 0; i < 14 && !limited; i++) limited = (await redeem(`${'B'.repeat(31)}${i % 10}`)).status === 429;
+    assert(limited, 'repeated wrong guesses are rate-limited');
+    return 'blocked after 10 tries a minute';
+  });
+
   } finally {
     await A1?.stop();
     await S.stop();
@@ -267,6 +439,129 @@ export async function agent({ test }) {
       return 'ignored';
     } finally { await E.stop(); }
   });
+
+
+  // ---- using the computer's power: parallel pages, parallel videos in bounded batches, memory safety, GPU encoder
+  const F = await startServer({ dir: path.join(root, 'F'), port: 3188, compPort: 3189, env: { RENDER_MODE: 'agent' } });
+  try {
+    const fa = new Api(F.base);
+    const fshort = await up(fa, 'short.mp4');
+    const fportrait = await up(fa, 'portrait.mp4');
+    const fcache = path.join(root, 'agent-cache-F');
+    const fjob = (asset = fshort, extra = {}) => mkJob(fa, asset, extra);
+    const finish = (id, ms = 240000) => until(async () => { const x = (await fa.get(`/api/jobs/${id}`)).data; return ['completed', 'failed', 'cancelled'].includes(x.state) ? x : null; }, { timeoutMs: ms, everyMs: 250, what: `job ${id}` });
+    const download = async (id, name) => { const f = path.join(root, name); fs.writeFileSync(f, (await fa.get(`/api/jobs/${id}/output`, { raw: true })).buffer); return f; };
+    const sameFrames = (a, b) => { const h1 = frameHashes(a); const h2 = frameHashes(b); return h1.length === h2.length && h1.every((x, i) => x === h2[i]); };
+    const withAgent = async (name, extraEnv, fn) => {
+      const tk = (await fa.post('/api/agents', { name })).data;
+      const A = startAgent({ url: F.base, token: tk.token, name, cache: fcache, extraEnv });
+      try { await until(async () => (await fa.get('/api/render-status')).data.agents.some((a) => a.name === name && a.online), { timeoutMs: 90000, what: `${name} to come online` }); return await fn(A, tk); }
+      finally { await A.stop(); await fa.del(`/api/agents/${tk.id}`); }
+    };
+
+    await test('PERF', 'drawing one video on 3 pages at once gives exactly the same frames as drawing it on one page', async () => {
+      return withAgent('Three pages', { AGENT_PAGES: '3', AGENT_SLOTS: '1' }, async () => {
+        const j = await finish(await fjob());
+        eq(j.state, 'completed', `state (${j.error?.message})`);
+        assert(j.logs.some((l) => /Drawing frames on 3 pages at once/.test(l.msg)), 'it really used three pages');
+        const f = await download(j.id, 'three-pages.mp4');
+        assert(sameFrames(state.agentFile, f), 'every frame is identical to the one-computer render made earlier');
+        const p = ffprobeJson(f);
+        assert(Math.abs(Number(p.format.duration) - 3) <= 1 / 30 + 1e-3, `duration ${p.format.duration}`);
+        return `${frameHashes(f).length} frames identical`;
+      });
+    });
+
+    await test('PERF', 'a batch of 6 videos on one computer with 2 video slots: never more than 2 at once, all finish, free memory stays safe', async () => {
+      return withAgent('Two slots', { AGENT_PAGES: '1', AGENT_SLOTS: '2' }, async () => {
+        const ids = [];
+        for (let i = 0; i < 6; i++) ids.push(await fjob());
+        let maxAtOnce = 0; let minFree = os.freemem();
+        const done = new Set();
+        const end = Date.now() + 360000;
+        while (done.size < ids.length) {
+          if (Date.now() > end) throw new Error('timed out');
+          let now = 0;
+          for (const id of ids) { const x = (await fa.get(`/api/jobs/${id}`)).data; if (x.state === 'rendering') now++; if (['completed', 'failed', 'cancelled'].includes(x.state)) { done.add(id); eq(x.state, 'completed', `job ${id}: ${x.error?.message}`); } }
+          maxAtOnce = Math.max(maxAtOnce, now); minFree = Math.min(minFree, os.freemem());
+          await sleep(150);
+        }
+        assert(maxAtOnce <= 2, `at most 2 at once (saw ${maxAtOnce})`);
+        assert(maxAtOnce === 2, 'it really did two at the same time');
+        assert(minFree > 250 * 1048576, `free memory stayed above 250 MB (lowest ${Math.round(minFree / 1048576)} MB)`);
+        return `6 videos, ${maxAtOnce} at a time, lowest free memory ${Math.round(minFree / 1048576)} MB`;
+      });
+    });
+
+    await test('PERF', 'cancelling a video drawn on several pages stops every page and FFmpeg; the agent then renders the next video', async () => {
+      return withAgent('Cancel pages', { AGENT_PAGES: '3', AGENT_SLOTS: '1' }, async (A) => {
+        const before = fs.readdirSync(F.outDir).length;
+        const id = await fjob(fportrait, { templateId: 'T01', params: {} });
+        await until(async () => { const j = (await fa.get(`/api/jobs/${id}`)).data; return j.state === 'rendering' && j.progress?.phase === 'render' && j.progress.frame > 30; }, { timeoutMs: 120000, what: 'rendering on 3 pages' });
+        eq((await fa.post(`/api/jobs/${id}/cancel`)).data.state, 'cancelled', 'cancelled');
+        await until(() => /stopped: the job was cancelled/.test(A.output()), { timeoutMs: 20000, what: 'the agent to stop' });
+        await sleep(1500);
+        eq(fs.readdirSync(F.outDir).length, before, 'nothing was stored');
+        const next = await finish(await fjob());
+        eq(next.state, 'completed', 'the next video renders');
+        return 'all pages stopped, then carried on';
+      });
+    });
+
+    await test('PERF', 'low memory: the computer stops taking videos, hands a running one back to the queue, and finishes everything when memory returns', async () => {
+      const memFile = path.join(root, 'fake-free-mb.txt');
+      fs.writeFileSync(memFile, '8000');
+      return withAgent('Low memory', { AGENT_PAGES: '1', AGENT_SLOTS: '1', AGENT_TEST_FREE_MB_FILE: memFile }, async (A) => {
+        fs.writeFileSync(memFile, '100'); // critically low
+        await until(() => /memory is critically low/.test(A.output()), { timeoutMs: 15000, what: 'the memory warning' });
+        const id = await fjob();
+        await sleep(5000);
+        eq((await fa.get(`/api/jobs/${id}`)).data.state, 'queued', 'a video is not taken while memory is low');
+        fs.writeFileSync(memFile, '8000');
+        await until(async () => { const j = (await fa.get(`/api/jobs/${id}`)).data; return j.state === 'rendering' && j.progress?.phase === 'render' && j.progress.frame > 10; }, { timeoutMs: 120000, what: 'rendering after memory returned' });
+        fs.writeFileSync(memFile, '100'); // pressure while it renders
+        await until(async () => (await fa.get(`/api/jobs/${id}`)).data.state === 'queued', { timeoutMs: 30000, everyMs: 200, what: 'the video to be handed back' });
+        const mid = (await fa.get(`/api/jobs/${id}`)).data;
+        assert(mid.logs.some((l) => /handed the job back/.test(l.msg)), 'the job log says it was handed back');
+        fs.writeFileSync(memFile, '8000');
+        const j = await finish(id);
+        eq(j.state, 'completed', `finished after memory returned (${j.error?.message})`);
+        return 'paused, handed back, completed';
+      });
+    });
+
+    const gpu = await detectGpuEncoder();
+    if (!gpu) {
+      notDone('PERF', 'GPU encoder: video encoded on the GPU passes the same checks and looks the same; a failing GPU encode falls back to the CPU', 'no working GPU H.264 encoder on this computer');
+    } else {
+      await test('PERF', `GPU encoder (${gpu.label}): the video is encoded on the GPU, passes the same format checks and looks the same as the CPU video`, async () => {
+        return withAgent('GPU PC', { AGENT_ENCODER: 'gpu', AGENT_PAGES: '2', AGENT_SLOTS: '1' }, async () => {
+          const j = await finish(await fjob());
+          eq(j.state, 'completed', `state (${j.error?.message})`);
+          assert(j.logs.some((l) => /Encoding on the GPU/.test(l.msg)), 'it really encoded on the GPU');
+          const f = await download(j.id, 'gpu.mp4');
+          const p = ffprobeJson(f);
+          const v = p.streams.find((s) => s.codec_type === 'video'); const a = p.streams.find((s) => s.codec_type === 'audio');
+          assert(v.width === 1080 && v.height === 1920 && v.avg_frame_rate === '30/1' && v.codec_name === 'h264' && v.pix_fmt === 'yuv420p' && a.codec_name === 'aac', `format ${v.width}x${v.height} ${v.pix_fmt} ${v.avg_frame_rate}`);
+          assert(Math.abs(Number(p.format.duration) - 3) <= 1 / 30 + 1e-3, `duration ${p.format.duration}`);
+          const score = await ssim(f, state.agentFile);
+          assert(score >= 0.99, `quality score vs the CPU video ${score}`);
+          return `quality score ${score.toFixed(4)} vs CPU`;
+        });
+      });
+
+      await test('PERF', 'if the GPU encode fails, the video is silently redone on the CPU and still completes', async () => {
+        return withAgent('Broken GPU', { AGENT_ENCODER: 'gpu', STUDIO_TEST_BREAK_GPU: '1', AGENT_PAGES: '2', AGENT_SLOTS: '1' }, async () => {
+          const j = await finish(await fjob());
+          eq(j.state, 'completed', `state (${j.error?.message})`);
+          assert(j.logs.some((l) => /GPU encoder failed; redoing this video with the CPU encoder/.test(l.msg)), 'the fallback is logged');
+          const f = await download(j.id, 'fallback.mp4');
+          assert(sameFrames(state.agentFile, f), 'the fallback video equals the normal CPU video');
+          return 'fell back to the CPU, identical frames';
+        });
+      });
+    }
+  } finally { await F.stop(); }
 
   try { fs.rmSync(root, { recursive: true, force: true }); } catch { /* temp */ }
 }
