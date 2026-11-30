@@ -79,4 +79,15 @@ export const LIMITS = {
   remoteImportMaxRedirects: 5,
 };
 
+// Who renders: 'server' (this process, the default), 'agent' (only render agents on other computers, the server never
+// renders), or 'auto' (an agent when one is online, otherwise this server). See docs/AGENT.md.
+const mode = String(process.env.RENDER_MODE || 'server').toLowerCase();
+if (!['server', 'agent', 'auto'].includes(mode)) throw new Error(`RENDER_MODE must be server, agent or auto (got "${mode}")`);
+export const RENDER = {
+  mode,
+  leaseSeconds: Math.max(5, Number(process.env.AGENT_LEASE_SECONDS || 90)), // a claimed job returns to the queue if its agent goes silent this long
+  onlineSeconds: Math.max(5, Number(process.env.AGENT_ONLINE_SECONDS || 30)),
+  maxOutputBytes: Number(process.env.MAX_OUTPUT_BYTES || 4 * 1024 ** 3),
+};
+
 export const ENGINE_VERSION = '1.0.0';

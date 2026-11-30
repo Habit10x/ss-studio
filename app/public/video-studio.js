@@ -299,6 +299,7 @@ export function createVideoStudio({ library }) {
       job = await post(`/api/jobs/${job.id}/render`);
       V.jobId = job.id; V.job = job;
       renderJobBox(); loadJobs(); startPoll();
+      get('/api/render-status').then((s) => { if (s.mode === 'agent' && !s.agentsOnline) toast('No render computer is connected, so this video waits in the queue until one connects (see Render computers).', 'error'); }).catch(() => {});
     } catch (e) {
       status.textContent = errMsg(e);
       const det = e.details?.map((d) => ({ message: d.message, field: d.field }));
@@ -329,7 +330,7 @@ export function createVideoStudio({ library }) {
     const p = j.progress; const pct = p?.total ? Math.round((p.frame / p.total) * 100) : j.state === 'completed' ? 100 : 0;
     const active = ['queued', 'rendering'].includes(j.state);
     jobBox.append(h('h2', { text: 'Job' }),
-      h('div', {}, pill(j.state, stateClass(j.state)), j.request.quality === 'preview' ? pill('preview quality', 'gray') : null, h('small', { class: 'muted', text: ` ${j.id.slice(0, 8)}${j.overriddenFiles?.length ? ` · code overrides: ${j.overriddenFiles.join(', ')}` : ''}` })),
+      h('div', {}, pill(j.state, stateClass(j.state)), j.request.quality === 'preview' ? pill('preview quality', 'gray') : null, (j.agent || j.output?.agent) ? pill(`on ${j.agent?.name || j.output.agent}`, 'info') : null, h('small', { class: 'muted', text: ` ${j.id.slice(0, 8)}${j.overriddenFiles?.length ? ` · code overrides: ${j.overriddenFiles.join(', ')}` : ''}` })),
       active || j.state === 'completed' ? h('div', { class: `progress${j.state === 'completed' ? ' done' : ''}` }, h('div', { style: { width: `${pct}%` } })) : null,
       active ? h('div', { class: 'row' }, h('small', { class: 'muted', text: p ? `${p.phase}${p.total ? ` · frame ${p.frame}/${p.total}` : ''}` : 'waiting...' }), h('button', { class: 'danger small fixed', text: 'Cancel', onClick: cancelJob })) : null,
       j.state === 'failed' ? h('div', { class: 'note bad', text: `Failed: ${j.error?.message || 'unknown error'}` }) : null,

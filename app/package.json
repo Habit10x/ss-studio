@@ -19,7 +19,8 @@
     "acceptance:ui": "node scripts/acceptance/ui-smoke.mjs",
     "acceptance:gate": "node scripts/acceptance/phase1-gate.mjs",
     "report": "node scripts/acceptance/report.mjs",
-    "render": "node scripts/render-cli.mjs"
+    "render": "node scripts/render-cli.mjs",
+    "agent": "node agent/agent.mjs"
   },
   "dependencies": {
     "animejs": "4.5.0",

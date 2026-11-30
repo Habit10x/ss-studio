@@ -6,8 +6,9 @@ import fssync from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
 import { fileURLToPath } from 'node:url';
-import { DIRS, PORTS, HOST, IS_LOOPBACK_BIND, PUBLIC, AUTH, SINGLE_PORT, SINGLE_ORIGIN, LIMITS, ENGINE_VERSION, BIN } from './config.js';
+import { DIRS, PORTS, HOST, IS_LOOPBACK_BIND, PUBLIC, AUTH, SINGLE_PORT, SINGLE_ORIGIN, RENDER, LIMITS, ENGINE_VERSION, BIN } from './config.js';
 import * as auth from './auth.js';
+import * as agents from './agents.js';
 import { ApiError, RenderError } from './errors.js';
 import { uuid, dirSize, listDirs, readJson } from './store.js';
 import { createCompositionServer } from './composition-server.js';
@@ -117,7 +118,7 @@ export function createApp() {
   app.post('/api/auth/logout', (req, res) => { res.set('Set-Cookie', auth.clearCookie()); ok(res, { authenticated: false }); });
   app.get('/login', (req, res) => { res.set('Cache-Control', 'no-store'); res.sendFile(path.join(DIRS.public, 'login.html')); });
   app.use((req, res, next) => {
-    if (auth.isAuthenticated(req) || auth.isOpenPath(req.path)) return next();
+    if (auth.isAuthenticated(req) || auth.isOpenPath(req.path) || req.path.startsWith('/api/agent/')) return next(); // /api/agent/* checks its own bearer token
     if (req.path.startsWith('/api/')) return res.status(401).json({ ok: false, error: { code: 'UNAUTHENTICATED', message: 'Please log in' } });
     return res.redirect(302, '/login');
   });
@@ -153,6 +154,58 @@ export function createApp() {
     const [manifest, recipes, assets] = await Promise.all([read('library_manifest.json'), read('recipes.json'), listAssets()]);
     ok(res, { catalogues: manifest.catalogues || [], note: manifest.note, recipes, assets: assets.filter((a) => a.kind !== 'video' || !a.tags?.includes('batch')) });
   });
+
+  // ---- render agents: other computers that render queued jobs. These endpoints use a bearer token, not the login cookie.
+  const agentAuth = async (req, res, next) => {
+    const m = /^Bearer\s+(\S+)$/.exec(req.headers.authorization || '');
+    const a = m ? await agents.authenticate(m[1]) : null;
+    if (!a) return res.status(401).json({ ok: false, error: { code: 'BAD_AGENT_TOKEN', message: 'Missing, wrong or revoked agent token' } });
+    req.agent = a;
+    agents.touch(a.id);
+    next();
+  };
+  const short = (v, n = 80) => String(v ?? '').slice(0, n);
+  app.post('/api/agent/heartbeat', agentAuth, (req, res) => {
+    const i = dataFrom(req).info || {};
+    agents.touch(req.agent.id, { os: short(i.os), cpus: Number(i.cpus) || 0, memGb: Number(i.memGb) || 0, node: short(i.node, 20), ffmpeg: short(i.ffmpeg, 60), agentVersion: short(i.agentVersion, 20) });
+    ok(res, { mode: RENDER.mode, leaseSeconds: RENDER.leaseSeconds });
+  });
+  app.post('/api/agent/claim', agentAuth, async (req, res) => ok(res, { job: await jobs.claimJob(req.agent) }));
+  app.get('/api/agent/assets/:id', agentAuth, async (req, res) => {
+    const a = await requireAsset(req.params.id);
+    res.set({ 'Content-Type': a.mime, 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store' });
+    res.sendFile(assetFile(a));
+  });
+  app.post('/api/agent/jobs/:id/progress', agentAuth, async (req, res) => ok(res, await jobs.agentProgress(req.agent, req.params.id, dataFrom(req))));
+  app.post('/api/agent/jobs/:id/fail', agentAuth, async (req, res) => ok(res, await jobs.agentFail(req.agent, req.params.id, dataFrom(req))));
+  app.put('/api/agent/jobs/:id/output', agentAuth, async (req, res) => {
+    const tmpDir = path.join(DIRS.data, 'tmp');
+    await fs.mkdir(tmpDir, { recursive: true });
+    const tmp = path.join(tmpDir, `${uuid()}.agent.part`);
+    let meta = {};
+    try { meta = JSON.parse(Buffer.from(String(req.headers['x-studio-meta'] || ''), 'base64').toString('utf8')); } catch { /* verified below */ }
+    if (Number(req.headers['content-length']) > RENDER.maxOutputBytes) throw new ApiError(413, 'FILE_TOO_LARGE', 'The video is larger than this server accepts');
+    try {
+      await new Promise((resolve, reject) => {
+        let bytes = 0;
+        const ws = fssync.createWriteStream(tmp);
+        req.on('data', (c) => { bytes += c.length; if (bytes > RENDER.maxOutputBytes) req.destroy(new ApiError(413, 'FILE_TOO_LARGE', 'The video is larger than this server accepts')); });
+        req.on('error', reject);
+        req.on('aborted', () => reject(new ApiError(400, 'UPLOAD_ABORTED', 'The upload was interrupted')));
+        ws.on('error', reject);
+        ws.on('finish', resolve);
+        req.pipe(ws);
+      });
+    } catch (e) { await fs.rm(tmp, { force: true }); throw e; }
+    const job = await jobs.agentComplete(req.agent, req.params.id, tmp, meta);
+    ok(res, { state: job.state, filename: job.output?.filename });
+  });
+
+  // ---- managing render computers from the Studio (these need the normal login)
+  app.get('/api/render-status', async (req, res) => ok(res, { mode: RENDER.mode, agentsOnline: agents.onlineCount(), agents: await agents.listAgents(), queue: jobs.queueStats() }));
+  app.get('/api/agents', async (req, res) => ok(res, await agents.listAgents()));
+  app.post('/api/agents', async (req, res) => ok(res, await agents.createAgent(dataFrom(req).name), 201));
+  app.delete('/api/agents/:id', async (req, res) => { await agents.revokeAgent(req.params.id); ok(res, { revoked: true }); });
 
   // ---- templates
   app.get('/api/templates', async (req, res) => ok(res, await templates.listTemplates()));

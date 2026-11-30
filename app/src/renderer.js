@@ -38,6 +38,13 @@ export async function closeBrowser() {
 // ---------------------------------------------------------------- helpers
 const firstLine = (e) => String(e?.message || e).replace(/^page\.evaluate:\s*/, '').replace(/^Error:\s*/, '').split('\n')[0];
 
+/** Ids of the font assets a template actually uses (same rule the renderer applies), so an agent downloads only those. */
+export function usedFontIds(assets, template, config) {
+  const hay = `${template.css}\n${template.html}\n${template.js}`.toLowerCase();
+  const wanted = new Set((config.fonts || []).map((f) => f.toLowerCase()));
+  return Object.values(assets).filter((a) => a.kind === 'font' && a.family && (wanted.has(a.family.toLowerCase()) || hay.includes(a.family.toLowerCase()))).map((a) => a.id);
+}
+
 function selectFonts(assets, template, config, token) {
   const hay = `${template.css}\n${template.html}\n${template.js}`.toLowerCase();
   const wanted = new Set((config.fonts || []).map((f) => f.toLowerCase()));

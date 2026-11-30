@@ -12,6 +12,7 @@ export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export async function startServer({ port = 3100, compPort = 3101, dir, env = {} } = {}) {
   const root = dir || fs.mkdtempSync(path.join(os.tmpdir(), 'ss-accept-'));
+  fs.mkdirSync(root, { recursive: true });
   const dataDir = path.join(root, 'data');
   const outDir = path.join(root, 'out');
   const log = path.join(root, 'server.log');
@@ -38,9 +39,9 @@ export async function startServer({ port = 3100, compPort = 3101, dir, env = {} 
 }
 
 export class Api {
-  constructor(base) { this.base = base; }
+  constructor(base, defaultHeaders = {}) { this.base = base; this.defaultHeaders = defaultHeaders; }
   async call(method, p, body, { headers = {}, raw = false, form } = {}) {
-    const init = { method, headers: { ...headers } };
+    const init = { method, headers: { ...this.defaultHeaders, ...headers } };
     if (form) init.body = form;
     else if (body !== undefined) { init.headers['content-type'] = 'application/json'; init.body = JSON.stringify(body); }
     const res = await fetch(`${this.base}${p}`, init);

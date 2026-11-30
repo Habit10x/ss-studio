@@ -32,6 +32,7 @@ Both need a persistent volume and a password. Start with **A**; move to **B** la
    | `TRUST_PROXY` | `1` |
    | `COOKIE_SECURE` | `1` |
    | `RENDER_CONCURRENCY` | `1` |
+   | `RENDER_MODE` | `auto` (optional: render on your own computer, see [`AGENT.md`](AGENT.md)) |
 
    Do **not** set `PORT`. You do **not** need `PUBLIC_URL`: the app reads Railway's `RAILWAY_PUBLIC_DOMAIN` automatically. (If you ever use a custom address, set `PUBLIC_URL=https://that-address` yourself.)
 6. **Deploy.** The first start publishes the starter templates (about 20–60 seconds; `/healthz` answers at once, `/readyz` when ready, and the API says "starting up" until then).
@@ -64,7 +65,8 @@ Both hostnames point at the **same** Railway service; the app tells them apart b
 
 ## Sizing and cost
 
-* Each concurrent render needs about 1 CPU core and roughly 1–2 GB of memory (Chromium + FFmpeg). A 15-second video takes about a minute. Railway bills for resources used; check your plan's limits and current prices.
+* Each concurrent render needs about 1 CPU core and roughly 1–2 GB of memory (Chromium + FFmpeg). A 15-second video takes about a minute on a desktop CPU; a small cloud plan with 1 to 2 shared vCPUs takes several times longer (5 to 10 minutes was reported). Railway bills for resources used; check your plan's limits and current prices.
+* **Faster: render on your own computer.** Set `RENDER_MODE=auto`, connect a computer as described in [`AGENT.md`](AGENT.md), and it renders the queue with its own CPU while the website stays on Railway. With `RENDER_MODE=agent` the server never renders, so the smallest plan is enough.
 * **Large uploads:** Railway's proxy has its own request limits and I have not tested a multi-GB upload through it. For big source videos use **Import from URL** until you have tried your size.
 * Source clips are capped at 180 s and output at 240 s by default (`MAX_SOURCE_SECONDS`, `MAX_TOTAL_SECONDS`).
 

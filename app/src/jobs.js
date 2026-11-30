@@ -3,12 +3,14 @@
 // completed | failed | cancelled. Rendering is done by a small worker pool (concurrency 1 by default).
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { DIRS, LIMITS } from './config.js';
+import { DIRS, LIMITS, RENDER } from './config.js';
 import { ApiError, CancelledError } from './errors.js';
-import { assertId, safeJoin, readJson, writeJsonAtomic, listDirs, updateJson, uuid, exists } from './store.js';
+import { assertId, safeJoin, readJson, writeJsonAtomic, listDirs, updateJson, uuid, exists, moveFileAtomic } from './store.js';
+import * as agents from './agents.js';
+import { verifyOutput } from './ffmpeg.js';
 import { runtime } from './runtime.js';
 import { assemble, assetHashes } from './compose.js';
-import { renderVideo, renderStills, registerPreviewSession } from './renderer.js';
+import { renderVideo, renderStills, registerPreviewSession, usedFontIds } from './renderer.js';
 import { getTemplate, getVersion } from './templates.js';
 
 const jdir = (id) => safeJoin(DIRS.jobs, assertId(id, 'jobId'));
@@ -139,8 +141,12 @@ const patchJob = (id, fn) => updateJson(jobFile(id), (j) => { fn(j); j.updatedAt
 const waiting = [];
 const running = new Map(); // id -> AbortController
 
+// Who may render right now: this server ('server'), nobody here ('agent'), or this server only while no agent is online ('auto').
+const localAllowed = () => RENDER.mode === 'server' || (RENDER.mode === 'auto' && agents.onlineCount() === 0);
+const remote = new Map(); // jobId -> { agent, until, quality }: jobs currently leased to a render agent
+
 function pump() {
-  while (running.size < LIMITS.renderConcurrency && waiting.length) {
+  while (localAllowed() && running.size < LIMITS.renderConcurrency && waiting.length) {
     const id = waiting.shift();
     const ac = new AbortController();
     running.set(id, ac);
@@ -176,6 +182,11 @@ export async function cancelJob(id) {
   } else if (running.has(id)) {
     await patchJob(id, (j) => { j.cancelRequested = true; });
     running.get(id).abort();
+  } else if (remote.has(id)) {
+    // the agent's next progress report is refused (lease gone), which makes it stop and clean up
+    remote.delete(id);
+    live.delete(id);
+    await patchJob(id, (j) => { j.state = 'cancelled'; j.finishedAt = now(); j.logs = [...(j.logs || []), { t: now(), level: 'info', msg: 'Cancelled while rendering on another computer' }]; });
   }
   return getJob(id);
 }
@@ -259,7 +270,123 @@ export async function recoverJobs() {
   return ids.length;
 }
 
-export const queueStats = () => ({ waiting: waiting.length, running: running.size, concurrency: LIMITS.renderConcurrency });
+export const queueStats = () => ({ waiting: waiting.length, running: running.size, remoteRunning: remote.size, concurrency: LIMITS.renderConcurrency, mode: RENDER.mode, agentsOnline: agents.onlineCount() });
+
+// ---------------------------------------------------------------- render agents (other computers)
+const specAsset = (a) => ({ id: a.id, kind: a.kind, name: a.name, family: a.family, weight: a.weight, style: a.style, mime: a.mime, ext: a.ext, sha256: a.sha256, size: a.size });
+const logTo = (st, level, msg) => { st.logs.push({ t: now(), level, msg: String(msg).slice(0, 500) }); if (st.logs.length > MAX_LOGS) st.logs.shift(); };
+
+/** An agent asks for work. Returns a self-contained render spec (no file paths), or null when there is nothing to do. */
+export async function claimJob(agent) {
+  agents.touch(agent.id);
+  if (RENDER.mode === 'server') return null; // in server mode agents are ignored
+  while (waiting.length) {
+    const id = waiting.shift();
+    const job = await readJson(jobFile(id), null);
+    if (!job || job.state !== 'queued') { live.delete(id); continue; }
+    let asm;
+    try { asm = await assemble({ template: job.snapshot, inputs: job.request.inputs, layers: job.request.layers, sourceAssetId: job.request.sourceAssetId }); } catch (e) { asm = { ok: false, errors: [{ message: e.message }] }; }
+    if (!asm.ok) {
+      live.delete(id);
+      await patchJob(id, (j) => { j.state = 'failed'; j.finishedAt = now(); j.error = { code: 'VALIDATION_FAILED', message: asm.errors.map((e) => e.message).join('; ') }; });
+      continue;
+    }
+    const st = live.get(id) || { progress: null, logs: [] };
+    live.set(id, st);
+    st.progress = { phase: 'decode', frame: 0, total: 0 };
+    logTo(st, 'info', `Claimed by ${agent.name}`);
+    remote.set(id, { agent, until: Date.now() + RENDER.leaseSeconds * 1000, quality: job.request.quality });
+    await patchJob(id, (j) => { j.state = 'rendering'; j.startedAt = now(); j.agent = { id: agent.id, name: agent.name }; });
+    const ids = new Set([...usedFontIds(asm.assets, asm.template, asm.config), ...(asm.config.requiredAssets || []), ...(asm.config.optionalAssets || [])]);
+    for (const v of Object.values(asm.params)) if (typeof v === 'string' && asm.assets[v]) ids.add(v);
+    const assets = {};
+    for (const aid of ids) if (asm.assets[aid]) assets[aid] = specAsset(asm.assets[aid]);
+    return {
+      jobId: id, quality: job.request.quality, filename: outputNameFor(job),
+      template: { html: asm.template.html, css: asm.template.css, js: asm.template.js }, config: asm.config, inputs: asm.inputs, params: asm.params,
+      source: { meta: asm.source.meta, normFrames: asm.source.normFrames, asset: specAsset(asm.sourceAsset) }, assets,
+    };
+  }
+  return null;
+}
+
+function leaseOf(agent, id) {
+  const r = remote.get(id);
+  if (!r || r.agent.id !== agent.id) throw new ApiError(409, 'LEASE_LOST', 'This job is no longer assigned to this computer (cancelled, finished or handed to another computer). Stop working on it.');
+  return r;
+}
+
+/** Progress + log lines from the agent. Doubles as the lease heartbeat: a job whose agent goes silent returns to the queue. */
+export async function agentProgress(agent, id, body = {}) {
+  const r = leaseOf(agent, id);
+  r.until = Date.now() + RENDER.leaseSeconds * 1000;
+  agents.touch(agent.id);
+  const st = live.get(id);
+  if (st) {
+    const p = body.progress;
+    if (p && typeof p === 'object') st.progress = { phase: String(p.phase || '').slice(0, 20), frame: Math.max(0, Number(p.frame) || 0), total: Math.max(0, Number(p.total) || 0) };
+    for (const l of Array.isArray(body.logs) ? body.logs.slice(0, 50) : []) logTo(st, ['info', 'warn', 'error'].includes(l?.level) ? l.level : 'info', l?.msg ?? '');
+  }
+  return { ok: true };
+}
+
+async function finishRemote(id, mutate) {
+  remote.delete(id);
+  const st = live.get(id);
+  live.delete(id);
+  await patchJob(id, (j) => { j.finishedAt = now(); if (st) { j.progress = st.progress; j.logs = st.logs.slice(-MAX_LOGS); } mutate(j, st); });
+}
+
+/** The agent finished: verify the uploaded MP4 ourselves before accepting it, then store it exactly like a local render. */
+export async function agentComplete(agent, id, tmpFile, meta) {
+  let r;
+  try { r = leaseOf(agent, id); } catch (e) { await fs.rm(tmpFile, { force: true }); throw e; }
+  const job = await getJob(id);
+  const totalFrames = Number(meta.totalFrames);
+  const verify = Number.isInteger(totalFrames) && totalFrames > 0 ? await verifyOutput(tmpFile, { totalFrames, quality: r.quality }) : { ok: false, problems: ['missing frame count'] };
+  if (!verify.ok) {
+    await fs.rm(tmpFile, { force: true });
+    await finishRemote(id, (j) => { j.state = 'failed'; j.error = { code: 'VERIFY_FAILED', message: `The video uploaded by ${agent.name} did not pass verification: ${verify.problems.join('; ')}` }; });
+    throw new ApiError(422, 'VERIFY_FAILED', `The uploaded video did not pass verification: ${verify.problems.join('; ')}`);
+  }
+  const filename = outputNameFor(job);
+  const preview = r.quality === 'preview';
+  await moveFileAtomic(tmpFile, preview ? path.join(jdir(id), 'preview.mp4') : path.join(DIRS.outputs, filename));
+  await finishRemote(id, (j, st) => {
+    if (st) logTo(st, 'info', `Rendered on ${agent.name} in ${((Number(meta.renderMs) || 0) / 1000).toFixed(1)}s`);
+    if (st) j.logs = st.logs.slice(-MAX_LOGS);
+    j.state = 'completed';
+    j.progress = { phase: 'done', frame: totalFrames, total: totalFrames };
+    j.output = { quality: r.quality, filename, kind: preview ? 'job' : 'outputs', info: verify.info, layoutWarnings: (meta.layoutWarnings || []).map(String).slice(0, 20), duration: Number(meta.duration) || totalFrames / 30, frames: totalFrames, renderMs: Number(meta.renderMs) || 0, agent: agent.name };
+  });
+  return getJob(id);
+}
+
+export async function agentFail(agent, id, body = {}) {
+  leaseOf(agent, id);
+  await finishRemote(id, (j, st) => {
+    if (st) { logTo(st, 'error', `${body.code || 'ERROR'}: ${body.message || 'the computer reported a failure'}`); j.logs = st.logs.slice(-MAX_LOGS); }
+    j.state = 'failed';
+    j.error = { code: String(body.code || 'AGENT_FAILED').slice(0, 40), message: String(body.message || 'The computer that was rendering this job reported a failure').slice(0, 500) };
+  });
+  return { ok: true };
+}
+
+/** Jobs whose agent stopped reporting go back to the front of the queue. */
+export async function reapLeases() {
+  const t = Date.now();
+  for (const [id, r] of [...remote]) {
+    if (r.until >= t) continue;
+    remote.delete(id);
+    const st = live.get(id) || { progress: null, logs: [] };
+    live.set(id, st);
+    st.progress = { phase: 'queued', frame: 0, total: 0 };
+    logTo(st, 'warn', `Lost contact with ${r.agent.name}; the job is back in the queue`);
+    await patchJob(id, (j) => { j.state = 'queued'; j.agent = null; j.logs = st.logs.slice(-MAX_LOGS); });
+    waiting.unshift(id);
+  }
+}
+setInterval(() => { reapLeases().catch(() => {}); pump(); }, 3000).unref();
 
 export async function waitForJobs(ids, { timeoutMs = 30 * 60 * 1000, pollMs = 500 } = {}) {
   const end = Date.now() + timeoutMs;

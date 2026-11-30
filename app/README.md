@@ -91,6 +91,8 @@ app/
 | `MAX_VIDEO_BYTES` | 2 GiB | upload / download cap |
 | `REMOTE_IMPORT` | `on` | `off` disables importing from URLs |
 | `STUDIO_PASSWORD` | unset | turns on the login (min. 8 characters); **required** whenever `BIND_HOST` is not loopback |
+| `RENDER_MODE` | `server` | `server`: the website renders; `auto`: a connected render computer renders while one is online, else the server; `agent`: only connected computers render. See [`docs/AGENT.md`](docs/AGENT.md) |
+| `AGENT_LEASE_SECONDS` / `AGENT_ONLINE_SECONDS` / `MAX_OUTPUT_BYTES` | 90 / 30 / 4 GiB | seconds of silence before a computer's video goes back in the queue / seconds since last contact that count as online / largest video an agent may upload |
 | `BIND_HOST`, `PUBLIC_URL`, `COMPOSITION_PUBLIC_URL`, `TRUST_PROXY`, `COOKIE_SECURE`, `STUDIO_SESSION_HOURS`, `CHROMIUM_NO_SANDBOX`, `SINGLE_PORT`, `SINGLE_ORIGIN` | see [`docs/DEPLOY.md`](docs/DEPLOY.md) and [`docs/RAILWAY.md`](docs/RAILWAY.md) | hosting behind HTTPS (`SINGLE_PORT=1`: one port, two hostnames; `SINGLE_ORIGIN=1`: one address, no domain needed, sandbox isolation by iframe only) |
 
 ## Template contract (short)

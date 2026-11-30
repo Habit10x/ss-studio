@@ -4,6 +4,7 @@ import { get } from './api.js';
 import { createLibrary } from './library.js';
 import { createTemplateStudio } from './template-studio.js';
 import { createVideoStudio } from './video-studio.js';
+import { createRenderers } from './renderers.js';
 
 const main = $('#main');
 const library = createLibrary($('#libraryHost'));
@@ -24,6 +25,12 @@ async function show(name) {
 $('#navT').addEventListener('click', () => show('template'));
 $('#navV').addEventListener('click', () => show('video'));
 $('#libBtn').addEventListener('click', () => library.open());
+const renderers = createRenderers();
+$('#rendBtn').addEventListener('click', () => renderers.open());
+// header shows how many computers are rendering for you
+const refreshRend = () => get('/api/render-status').then((s) => { $('#rendBtn').textContent = s.mode === 'server' ? 'Render computers' : `Render computers (${s.agentsOnline} online)`; }).catch(() => {});
+refreshRend();
+setInterval(refreshRend, 10000);
 addEventListener('keydown', (e) => { if (e.key === 'Escape') library.close(); });
 
 get('/api/auth/status').then((a) => {
