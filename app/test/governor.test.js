@@ -108,3 +108,12 @@ test('cost model is positive and grows with pages', () => {
   assert.ok(COST.videoMb > 0 && COST.pageMb > 0);
   assert.ok(videoCostMb(3) > videoCostMb(1));
 });
+
+test('snapshot: never reports more than the machine (or container) really has', async () => {
+  const os = await import('node:os');
+  const { snapshot } = await import('../agent/governor.mjs');
+  const s = snapshot();
+  assert.ok(s.threads >= 1 && s.threads <= os.cpus().length);
+  assert.ok(s.totalMb > 0 && s.totalMb <= Math.round(os.totalmem() / 1048576));
+  assert.ok(s.freeMb >= 0 && s.freeMb <= s.totalMb);
+});

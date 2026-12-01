@@ -12,12 +12,19 @@ export const COST = { videoMb: 350, pageMb: 500 }; // measured on a 4-thread lap
 export const MAX_PAGES = 4;
 const MB = 1048576;
 
+// In a container (Docker, Railway) os.cpus() and os.totalmem() describe the HOST, not what this container may use. Use the
+// limits the container really has: the CPU count the process may run on and the memory limit of its control group.
+const hostLimit = (v) => (Number.isFinite(v) && v > 0 && v < 2 ** 50 ? v : Infinity); // 0 / huge numbers mean "no limit set"
+const usableThreads = () => Math.max(1, (typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length) || 1);
+const usableTotalBytes = () => Math.min(os.totalmem(), hostLimit(process.constrainedMemory?.()));
+const usableFreeBytes = () => Math.min(os.freemem(), hostLimit(process.availableMemory?.()), usableTotalBytes());
+
 export const snapshot = () => {
-  let freeMb = Math.round(os.freemem() / MB);
+  let freeMb = Math.round(usableFreeBytes() / MB);
   // test hook: a file holding a number of MB replaces the real free memory, so tests can simulate memory pressure
   const f = process.env.AGENT_TEST_FREE_MB_FILE;
   if (f) { try { const v = Number(readFileSync(f, 'utf8')); if (Number.isFinite(v)) freeMb = v; } catch { /* keep the real value */ } }
-  return { threads: os.cpus().length, totalMb: Math.round(os.totalmem() / MB), freeMb };
+  return { threads: usableThreads(), totalMb: Math.round(usableTotalBytes() / MB), freeMb };
 };
 
 /** Memory that must always stay free for Windows/macOS and the person using the computer. */

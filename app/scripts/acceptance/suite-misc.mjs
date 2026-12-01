@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { SAMPLES, APP, Api, startServer, assert, eq, sleep, waitJob } from './harness.mjs';
 import { ffmpegProcsMentioning } from './lib.mjs';
+import { snapshot, reserveMb, videoCostMb } from '../../agent/governor.mjs';
 
 const INPUTS = { number: '001', hookHtml: 'Hi', challengeHtml: 'Sell me this pen.' };
 
@@ -219,6 +220,7 @@ export async function misc({ api, server, test, state, notDone }) {
       const conc = (await a3.get('/api/health')).data.queue.concurrency;
       const expected = Math.max(1, Math.min(8, Math.floor(Math.floor(os.cpus().length * 0.75))));
       eq(conc, expected, 'auto concurrency follows the CPU count (fast level = 75% of threads, one page each)');
+      const snap = snapshot(); // free memory before the jobs start
       const short = await upShort(a3);
       const n = Math.min(conc + 1, 4), ids = [];
       for (let i = 0; i < n; i++) { const j = (await a3.post('/api/jobs', { templateId: 'T02', sourceAssetId: short.id, inputs: { ...INPUTS, number: `a${i}` }, params: { ctaDuration: 2 }, draft: false })).data; await a3.post(`/api/jobs/${j.id}/render`); ids.push(j.id); }
@@ -231,7 +233,9 @@ export async function misc({ api, server, test, state, notDone }) {
         await sleep(250);
       }
       assert(peak >= 1 && peak <= conc, `never more than ${conc} at once (peak ${peak})`);
-      if (conc > 1) assert(peak > 1, `ran in parallel (peak ${peak})`);
+      // the memory gate may legitimately keep jobs serial when the computer has little free memory (that is its job)
+      const roomForTwo = snap.freeMb - reserveMb(snap) >= 2 * videoCostMb(1) + 300;
+      if (conc > 1 && roomForTwo) assert(peak > 1, `ran in parallel (peak ${peak})`);
       eq(fs.readdirSync(s3.outDir).length, n, 'every job produced an output');
       return `auto = ${conc} at once on ${os.cpus().length} threads; ${n} jobs, peak ${peak} simultaneous`;
     } finally { await s3.stop(); try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* temp */ } }
