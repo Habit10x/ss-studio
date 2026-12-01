@@ -10,7 +10,8 @@ import { VIDEO, LIMITS, PERF, CHROMIUM_NO_SANDBOX, SINGLE_PORT } from './config.
 import { EMBEDDED_LOCAL_HOST } from './composition-server.js';
 import { RenderError, CancelledError } from './errors.js';
 import { moveFileAtomic, redactUrl } from './store.js';
-import { spoolFrames, extractFrame, buildAudioPlan, startEncoder, verifyOutput, frameName, chooseEncoder } from './ffmpeg.js';
+import { spoolFrames, spoolSelected, extractFrame, buildAudioPlan, startEncoder, verifyOutput, frameName, chooseEncoder, probeMedia } from './ffmpeg.js';
+import { planHybrid, pickSamples, sourceFramesNeeded, captureHybridInputs, captureChangingFrames, composeHybrid, verifyHybrid } from './hybrid.js';
 
 // ---------------------------------------------------------------- browser lifecycle
 let browserPromise = null;
@@ -58,7 +59,7 @@ function selectFonts(assets, template, config, token) {
   return out;
 }
 
-function buildPayload({ token, template, config, inputs, params, frameCount, source, assets, fonts }) {
+function buildPayload({ token, template, config, inputs, params, frameCount, source, assets, fonts, prefetch = false }) {
   const used = {};
   for (const id of [...(config.requiredAssets || []), ...(config.optionalAssets || [])]) {
     const a = assets[id];
@@ -71,7 +72,7 @@ function buildPayload({ token, template, config, inputs, params, frameCount, sou
   return {
     template: { html: template.html, css: template.css },
     config: { layoutChecks: config.layoutChecks || [] },
-    inputs, params, fonts,
+    inputs, params, fonts, prefetch: !!prefetch,
     assets: used,
     source: { duration: frameCount / VIDEO.fps, width: source.meta.width, height: source.meta.height, hasAudio: !!source.meta.hasAudio, fps: VIDEO.fps, frameCount },
   };
@@ -157,15 +158,72 @@ async function openPage(browser, comp, token, log, blocked) {
   return { context, page, info };
 }
 
-async function capture(cdp, quality) {
+async function capture(cdp, quality, shot = { format: 'png' }) {
   const clip = { x: 0, y: 0, width: VIDEO.width, height: VIDEO.height, scale: 1 };
   const r = quality === 'preview'
     ? await cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: 82, clip })
-    : await cdp.send('Page.captureScreenshot', { format: 'png', optimizeForSpeed: true, clip });
+    : shot.format === 'jpeg'
+      ? await cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: shot.jpegQuality, clip })
+      : await cdp.send('Page.captureScreenshot', { format: 'png', optimizeForSpeed: true, clip });
   return Buffer.from(r.data, 'base64');
 }
 
 const noopLog = () => {};
+
+/**
+ * Tries the hybrid renderer (see hybrid.js). Returns { ok: true, ... } with the finished MP4 at tmpOut, or { ok: false } after
+ * logging why, in which case the caller renders the normal way. A hybrid result that does not match the browser is discarded.
+ */
+async function attemptHybrid({ page, contexts, info, totalFrames, total, frameCount, source, audioPlan, o, framesDir, workDir, tmpOut, layout, log, signal, onProgress, encoderMode, quality }) {
+  const plan = await planHybrid(page, { totalFrames });
+  if (!plan.ok) { log('info', `Fast renderer not used: ${plan.reason}`); return { ok: false }; }
+  const browserFrames = plan.changing.reduce((n, [c, d]) => n + d - c, 0);
+  log('info', `Fast renderer: ${plan.statics.length} steady stretch(es) cover ${Math.round(plan.coverage * 100)}% of the frames; the other ${browserFrames} frames are drawn by the browser (looked at the template in ${(plan.probeMs / 1000).toFixed(1)}s)`);
+  const cdp = await contexts[0].newCDPSession(page);
+  const hdir = path.join(workDir, 'hybrid');
+  try {
+    const samples = pickSamples(plan);
+    // decoding the source for the browser's own frames and capturing the layers are independent: do them at the same time
+    const [, files] = await Promise.all([spoolSelected(source.path, source.meta, framesDir, sourceFramesNeeded(plan, frameCount, samples), { signal }), captureHybridInputs({ page, cdp, plan, dir: hdir, signal })]);
+    onProgress({ phase: 'render', frame: 0, total: totalFrames });
+    await captureChangingFrames({ page, cdp, plan, dir: path.join(hdir, 'full'), frameCount, signal });
+    // the template's layout checks (text outside the picture, declared overlaps), at its own checkpoints
+    for (const c of info.checkpoints) {
+      await page.evaluate((k) => window.__runner.hybrid.prepare(k), Math.round(c.t * VIDEO.fps));
+      for (const w of await page.evaluate((n) => window.__runner.checkLayout(n), c.name)) layout.set(w.message, w);
+    }
+    await page.evaluate(() => window.__runner.hybrid.show('normal'));
+    const choice = await chooseEncoder(encoderMode, quality);
+    if (choice.note) log('warn', choice.note);
+    if (choice.encoder.gpu) log('info', `Encoding on the GPU (${choice.encoder.label})`);
+    const drawnAt = performance.now();
+    await composeHybrid({ plan, files, changingDir: path.join(hdir, 'full'), source, outFile: tmpOut, total, totalFrames, audioPlan, video: choice.encoder, threads: o.encoderThreads ?? PERF.encoderThreads, signal, onProgress: (f) => onProgress({ phase: 'render', frame: Math.min(f, totalFrames), total: totalFrames }) });
+    const encodedAt = performance.now();
+    onProgress({ phase: 'verify', frame: totalFrames, total: totalFrames });
+    const v = await verifyHybrid({ page, cdp, outFile: tmpOut, samples, dir: path.join(hdir, 'verify'), signal });
+    if (!v.ok) { log('warn', `The fast render did not match the browser's own render (similarity ${v.worst.toFixed(4)} at its worst, up to ${v.worstGap.toFixed(4)} below what a normal render reaches); rendering the normal way instead`); if (process.env.RENDER_HYBRID_DEBUG !== '1') await fs.rm(tmpOut, { force: true }); return { ok: false }; }
+    log('info', `Fast render verified against the browser on ${v.results.length} frames: never more than ${Math.max(0, v.worstGap).toFixed(4)} below what a normal render reaches (lowest similarity ${v.worst.toFixed(4)})`);
+    return { ok: true, choice, plan, verify: v, drawnAt, encodedAt };
+  } catch (e) {
+    if (e instanceof CancelledError || signal?.aborted) throw e;
+    log('warn', `The fast renderer could not be used (${firstLine(e)}); rendering the normal way instead`);
+    await fs.rm(tmpOut, { force: true }).catch(() => {});
+    return { ok: false };
+  } finally { if (process.env.RENDER_HYBRID_DEBUG === '1') { const keep = path.join(workDir, '..', 'hybrid-debug'); await fs.rm(keep, RM_RETRY_HYBRID).catch(() => {}); await fs.cp(hdir, keep, { recursive: true }).catch(() => {}); if (await fs.stat(tmpOut).then(() => true, () => false)) await fs.copyFile(tmpOut, path.join(keep, 'hybrid-output.mp4')); log('info', `Hybrid debug files kept in ${keep}`); } else await fs.rm(hdir, RM_RETRY_HYBRID).catch(() => {}); }
+}
+const RM_RETRY_HYBRID = { recursive: true, force: true, maxRetries: 12, retryDelay: 250 };
+
+/** Seconds per stage (wall clock) and milliseconds per frame (summed over pages, so with several pages they add up to more than the wall time). */
+function summarise(mark, prof, frames, pages) {
+  const s = (a, b) => +(((mark[b] ?? mark[a]) - mark[a]) / 1000).toFixed(2);
+  const perFrame = (ms) => +(ms / Math.max(1, frames)).toFixed(2);
+  return {
+    seconds: { decode: +((mark.decoded - mark.start) / 1000).toFixed(2), browserAndAssets: s('decoded', 'ready'), draw: s('ready', 'drawn'), encodeFinish: s('drawn', 'encoded'), verify: s('encoded', 'verified'), total: +((mark.verified - mark.start) / 1000).toFixed(2) },
+    msPerFrame: { runTemplate: perFrame(prof.render), waitForPaint: perFrame(prof.settle), applySourceFrame: perFrame(prof.apply), pageCall: perFrame(prof.frame), screenshot: perFrame(prof.capture), feedEncoder: perFrame(prof.write) },
+    screenshotBytesPerFrame: Math.round(prof.bytes / Math.max(1, frames)), spoolMB: Math.round(prof.spoolBytes / 1048576),
+    frames, pages,
+  };
+}
 
 const drawError = (e, i) => {
   const msg = firstLine(e);
@@ -177,7 +235,7 @@ const drawError = (e, i) => {
  * frame: pages take small batches of consecutive frames from a shared counter, finished frames wait in a bounded
  * buffer, and ONE writer hands them to the encoder strictly in order. The output is the same as drawing them one by one.
  */
-async function drawParallel({ workers, totalFrames, batch, quality, signal, encoder, onProgress, checkpointAt, layout }) {
+async function drawParallel({ workers, totalFrames, batch, quality, shot: shotOpt, signal, encoder, onProgress, checkpointAt, layout, prof }) {
   const windowFrames = workers.length * batch * 2; // frames claimed but not yet written: bounds memory
   let nextStart = 0;
   let written = 0;
@@ -198,12 +256,17 @@ async function drawParallel({ workers, totalFrames, batch, quality, signal, enco
       for (let i = start; i < end; i++) {
         if (signal?.aborted) throw new CancelledError();
         if (failure) return;
-        await w.page.evaluate((n) => window.__runner.renderFrame(n), i).catch((e) => { throw drawError(e, i); });
+        const t1 = performance.now();
+        const fr = await w.page.evaluate((n) => window.__runner.renderFrame(n), i).catch((e) => { throw drawError(e, i); });
         if (checkpointAt.has(i)) {
           const name = checkpointAt.get(i);
           for (const x of await w.page.evaluate((n) => window.__runner.checkLayout(n), name)) layout.set(x.message, x);
         }
-        ready.set(i, await capture(w.cdp, quality));
+        const t2 = performance.now();
+        const shot = await capture(w.cdp, quality, shotOpt);
+        prof.frame += t2 - t1; prof.capture += performance.now() - t2; prof.bytes += shot.length;
+        if (fr?.ms) { prof.apply += fr.ms.apply; prof.render += fr.ms.render; prof.settle += fr.ms.settle; }
+        ready.set(i, shot);
         notify();
       }
     }
@@ -213,7 +276,9 @@ async function drawParallel({ workers, totalFrames, batch, quality, signal, enco
       while (!ready.has(i)) { if (failure) return; await changed(); }
       const buf = ready.get(i);
       ready.delete(i);
+      const tw = performance.now();
       await encoder.write(buf);
+      prof.write += performance.now() - tw;
       written = i + 1;
       notify();
       onProgress({ phase: 'render', frame: written, total: totalFrames });
@@ -251,23 +316,42 @@ async function renderVideoOnce(o) {
   const log = o.log || noopLog;
   const onProgress = o.onProgress || (() => {});
   const t0 = performance.now();
+  // where the time goes: wall-clock marks for each stage, and time summed over frames (and over pages) inside the draw stage
+  const mark = { start: t0 };
+  const prof = { frame: 0, apply: 0, render: 0, settle: 0, capture: 0, write: 0, bytes: 0, spoolBytes: 0 };
   const token = crypto.randomUUID();
   const framesDir = path.join(workDir, 'frames');
   const tmpOut = path.join(workDir, 'output.tmp.mp4');
   const blocked = [];
   const contexts = [];
   let encoder;
+  let workers = [];
+  let choice = null;
+  let hybrid = null;
+  const layout = new Map();
   try {
     onProgress({ phase: 'decode', frame: 0, total: 0 });
     const estFrames = source.normFrames || Math.round(source.meta.duration * VIDEO.fps);
-    await ensureDisk(workDir, estFrames, source.meta);
-    log('info', `Decoding source to frames (${source.meta.width}x${source.meta.height}, ${source.meta.duration.toFixed(2)}s)`);
-    const frameCount = await spoolFrames(source.path, source.meta, framesDir, { signal });
-    if (source.normFrames && Math.abs(frameCount - source.normFrames) > 1) log('warn', `Frame count ${frameCount} differs from the probed ${source.normFrames}`);
+    // the hybrid renderer needs the number of source frames up front (the probe from upload time) and only builds final-quality videos
+    const wantHybrid = quality === 'final' && (o.engine ?? PERF.engine) !== 'universal' && !!source.normFrames;
+    const spoolAll = async () => {
+      await ensureDisk(workDir, estFrames, source.meta);
+      log('info', `Decoding source to frames (${source.meta.width}x${source.meta.height}, ${source.meta.duration.toFixed(2)}s)`);
+      const n = await spoolFrames(source.path, source.meta, framesDir, { signal });
+      try { let bytes = 0; for (const f of await fs.readdir(framesDir)) bytes += (await fs.stat(path.join(framesDir, f))).size; prof.spoolBytes = bytes; } catch { /* only a statistic */ }
+      if (source.normFrames && Math.abs(n - source.normFrames) > 1) log('warn', `Frame count ${n} differs from the probed ${source.normFrames}`);
+      return n;
+    };
+    // uploads probed before the colour fields existed are read again (about 0.1 s) so that they can use the quick YUV path
+    if (wantHybrid && source.meta.pixFmt === undefined) { try { const pm = await probeMedia(source.path, { signal }); source.meta = { ...source.meta, pixFmt: pm.pixFmt, colorSpace: pm.colorSpace, colorRange: pm.colorRange }; } catch { /* the RGB path needs no colour fields */ } }
+    let frameCount;
+    if (wantHybrid) { frameCount = source.normFrames; await fs.mkdir(framesDir, { recursive: true }); } else frameCount = await spoolAll();
+    mark.decoded = performance.now();
     if (signal?.aborted) throw new CancelledError();
 
     const fonts = selectFonts(assets, template, config, token);
-    const payload = buildPayload({ token, template, config, inputs, params, frameCount, source, assets, fonts });
+    const shotOpt = { format: o.capture ?? PERF.capture, jpegQuality: o.jpegQuality ?? PERF.jpegQuality };
+    const payload = buildPayload({ token, template, config, inputs, params, frameCount, source, assets, fonts, prefetch: wantHybrid ? false : (o.prefetch ?? PERF.prefetch) });
     comp.register({ token, payload, templateJs: template.js, framesDir, sourceFile: null, assetFiles: sessionAssetFiles(assets, config, fonts) });
 
     onProgress({ phase: 'prepare', frame: 0, total: 0 });
@@ -275,6 +359,7 @@ async function renderVideoOnce(o) {
     const opened = await openPage(browser, comp, token, log, blocked);
     contexts.push(opened.context);
     const { page, info } = opened;
+    mark.ready = performance.now();
     for (const w of info.warnings || []) log('warn', w);
 
     const totalFrames = info.totalFrames;
@@ -284,21 +369,23 @@ async function renderVideoOnce(o) {
     ev.warnings.forEach((w) => log('warn', w));
     const origVol = typeof params.originalVolume === 'number' ? params.originalVolume : 1;
     if (!source.meta.hasAudio) log('info', 'The source has no audio: the original track is silent');
-    const audio = buildAudioPlan({
-      source: { path: source.path, hasAudio: !!source.meta.hasAudio, segments: info.segments, volume: origVol },
-      events: ev.events, total,
-    });
+    const audioPlan = { source: { path: source.path, hasAudio: !!source.meta.hasAudio, segments: info.segments, volume: origVol }, events: ev.events, total };
+    const audio = buildAudioPlan(audioPlan);
     log('info', `Rendering ${totalFrames} frames (${total.toFixed(2)}s), ${audio.mixed} audio track(s) mixed${quality === 'preview' ? ', preview quality' : ''}`);
 
-    const choice = await chooseEncoder(o.encoder ?? PERF.encoder, quality);
+    if (wantHybrid) {
+      const h = await attemptHybrid({ page, contexts, info, totalFrames, total, frameCount, source, audioPlan, o, framesDir, workDir, tmpOut, layout, log, signal, onProgress, encoderMode: o.encoder ?? PERF.encoder, quality });
+      if (h.ok) { hybrid = h; choice = h.choice; mark.drawn = h.drawnAt; mark.encoded = h.encodedAt; } else { await spoolAll(); mark.decoded = performance.now(); mark.ready = mark.decoded; }
+    }
+    if (!hybrid) {
+    choice = await chooseEncoder(o.encoder ?? PERF.encoder, quality);
     if (choice.note) log('warn', choice.note);
     if (choice.encoder.gpu) log('info', `Encoding on the GPU (${choice.encoder.label})`);
-    encoder = startEncoder({ outFile: tmpOut, totalFrames, total, audio, quality, frameCodec: quality === 'preview' ? 'jpeg' : 'png', signal, video: choice.encoder, threads: o.encoderThreads ?? PERF.encoderThreads });
+    encoder = startEncoder({ outFile: tmpOut, totalFrames, total, audio, quality, frameCodec: quality === 'preview' || shotOpt.format === 'jpeg' ? 'jpeg' : 'png', signal, video: choice.encoder, threads: o.encoderThreads ?? PERF.encoderThreads });
     const cdp = await contexts[0].newCDPSession(page);
     const checkpointAt = new Map(info.checkpoints.map((c) => [Math.round(c.t * VIDEO.fps), c.name]));
-    const layout = new Map();
     const batch = o.batchFrames ?? PERF.batchFrames;
-    const workers = [{ page, cdp }];
+    workers = [{ page, cdp }];
     const wanted = Math.max(1, Math.min(o.pages ?? PERF.pages, Math.ceil(totalFrames / batch)));
     if (wanted > 1) {
       const seen = new Set();
@@ -313,37 +400,49 @@ async function renderVideoOnce(o) {
     }
     if (workers.length > 1) {
       log('info', `Drawing frames on ${workers.length} pages at once (batches of ${batch})`);
-      await drawParallel({ workers, totalFrames, batch, quality, signal, encoder, onProgress, checkpointAt, layout });
+      await drawParallel({ workers, totalFrames, batch, quality, shot: shotOpt, signal, encoder, onProgress, checkpointAt, layout, prof });
     } else {
       for (let i = 0; i < totalFrames; i++) {
         if (signal?.aborted) throw new CancelledError();
-        await page.evaluate((n) => window.__runner.renderFrame(n), i).catch((e) => { throw drawError(e, i); });
+        const t1 = performance.now();
+        const fr = await page.evaluate((n) => window.__runner.renderFrame(n), i).catch((e) => { throw drawError(e, i); });
         if (checkpointAt.has(i)) {
           const name = checkpointAt.get(i);
           for (const w of await page.evaluate((n) => window.__runner.checkLayout(n), name)) layout.set(w.message, w);
         }
-        await encoder.write(await capture(cdp, quality));
+        const t2 = performance.now();
+        const shot = await capture(cdp, quality, shotOpt);
+        const t3 = performance.now();
+        await encoder.write(shot);
+        prof.frame += t2 - t1; prof.capture += t3 - t2; prof.write += performance.now() - t3; prof.bytes += shot.length;
+        if (fr?.ms) { prof.apply += fr.ms.apply; prof.render += fr.ms.render; prof.settle += fr.ms.settle; }
         onProgress({ phase: 'render', frame: i + 1, total: totalFrames });
       }
     }
-    for (const w of workers) blocked.push(...(await w.page.evaluate(() => window.__runner.violations())));
+    for (const w of workers.length ? workers : [{ page }]) blocked.push(...(await w.page.evaluate(() => window.__runner.violations())));
     const blockedUnique = [...new Set(blocked)];
     blocked.length = 0;
     blocked.push(...blockedUnique);
     onProgress({ phase: 'encode', frame: totalFrames, total: totalFrames });
+    mark.drawn = performance.now();
     encoder.end();
     const enc = await encoder.done;
+    mark.encoded = performance.now();
     if (signal?.aborted) throw new CancelledError();
     if (enc.code !== 0) throw new RenderError('ENCODE_FAILED', `FFmpeg failed: ${enc.stderr.split('\n').pop() || 'unknown error'}`);
+    }
 
     onProgress({ phase: 'verify', frame: totalFrames, total: totalFrames });
     const verify = await verifyOutput(tmpOut, { totalFrames, quality });
     if (!verify.ok) throw new RenderError('VERIFY_FAILED', `The output did not pass verification: ${verify.problems.join('; ')}`);
+    mark.verified = performance.now();
     await moveFileAtomic(tmpOut, outFile);
     if (blocked.length) log('warn', `${blocked.length} outbound request(s) from the template were blocked: ${[...new Set(blocked)].slice(0, 5).join(', ')}`);
     const layoutWarnings = [...layout.values()];
     layoutWarnings.forEach((w) => log('warn', w.message));
-    return { outFile, info: verify.info, totalFrames, duration: total, layoutWarnings, blockedRequests: blocked, warnings: [...(info.warnings || []), ...ev.warnings], ms: Math.round(performance.now() - t0), segments: info.segments, pages: workers.length, encoder: choice.encoder.label };
+    const timings = summarise(mark, prof, totalFrames, workers.length || 1);
+    log('info', `Time: decode ${timings.seconds.decode}s, browser+assets ${timings.seconds.browserAndAssets}s, draw ${timings.seconds.draw}s, encode ${timings.seconds.encodeFinish}s, verify ${timings.seconds.verify}s; per frame ${timings.msPerFrame.runTemplate} ms template, ${timings.msPerFrame.waitForPaint} ms paint wait, ${timings.msPerFrame.screenshot} ms screenshot (${Math.round(timings.screenshotBytesPerFrame / 1024)} KB), ${timings.msPerFrame.feedEncoder} ms encoder feed`);
+    return { outFile, info: verify.info, totalFrames, duration: total, layoutWarnings, blockedRequests: blocked, warnings: [...(info.warnings || []), ...ev.warnings], ms: Math.round(performance.now() - t0), segments: info.segments, pages: workers.length || 1, encoder: choice.encoder.label, engine: hybrid ? 'hybrid' : 'universal', hybrid: hybrid ? { coverage: hybrid.plan.coverage, steadyStretches: hybrid.plan.statics.length, worstSimilarity: hybrid.verify.worst } : null, timings };
   } catch (e) {
     // Wait for FFmpeg to really exit: on Windows a file it still holds cannot be deleted, which used to leave
     // output.tmp.mp4 behind after a cancel.

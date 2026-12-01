@@ -488,12 +488,18 @@ export async function agent({ test, notDone }) {
     };
 
     await test('PERF', 'drawing one video on 3 pages at once gives exactly the same frames as drawing it on one page', async () => {
-      return withAgent('Three pages', { AGENT_PAGES: '3', AGENT_SLOTS: '1' }, async () => {
+      // the baseline is the same video drawn the normal way on ONE page (the earlier render in this suite came from the fast renderer)
+      const baseline = await withAgent('One page', { RENDER_ENGINE: 'universal', AGENT_PAGES: '1', AGENT_SLOTS: '1' }, async () => {
+        const b = await finish(await fjob());
+        eq(b.state, 'completed', `baseline (${b.error?.message})`);
+        return download(b.id, 'one-page.mp4');
+      });
+      return withAgent('Three pages', { RENDER_ENGINE: 'universal', AGENT_PAGES: '3', AGENT_SLOTS: '1' }, async () => {
         const j = await finish(await fjob());
         eq(j.state, 'completed', `state (${j.error?.message})`);
         assert(j.logs.some((l) => /Drawing frames on 3 pages at once/.test(l.msg)), 'it really used three pages');
         const f = await download(j.id, 'three-pages.mp4');
-        assert(sameFrames(state.agentFile, f), 'every frame is identical to the one-computer render made earlier');
+        assert(sameFrames(baseline, f), 'every frame is identical to the same video drawn on one page');
         const p = ffprobeJson(f);
         assert(Math.abs(Number(p.format.duration) - 3) <= 1 / 30 + 1e-3, `duration ${p.format.duration}`);
         return `${frameHashes(f).length} frames identical`;
@@ -522,7 +528,7 @@ export async function agent({ test, notDone }) {
     });
 
     await test('PERF', 'cancelling a video drawn on several pages stops every page and FFmpeg; the agent then renders the next video', async () => {
-      return withAgent('Cancel pages', { AGENT_PAGES: '3', AGENT_SLOTS: '1' }, async (A) => {
+      return withAgent('Cancel pages', { RENDER_ENGINE: 'universal', AGENT_PAGES: '3', AGENT_SLOTS: '1' }, async (A) => {
         const before = fs.readdirSync(F.outDir).length;
         const id = await fjob(fportrait, { templateId: 'T01', params: {} });
         await until(async () => { const j = (await fa.get(`/api/jobs/${id}`)).data; return j.state === 'rendering' && j.progress?.phase === 'render' && j.progress.frame > 30; }, { timeoutMs: 120000, what: 'rendering on 3 pages' });
@@ -539,7 +545,7 @@ export async function agent({ test, notDone }) {
     await test('PERF', 'low memory: the computer stops taking videos, hands a running one back to the queue, and finishes everything when memory returns', async () => {
       const memFile = path.join(root, 'fake-free-mb.txt');
       fs.writeFileSync(memFile, '8000');
-      return withAgent('Low memory', { AGENT_PAGES: '1', AGENT_SLOTS: '1', AGENT_TEST_FREE_MB_FILE: memFile }, async (A) => {
+      return withAgent('Low memory', { RENDER_ENGINE: 'universal', AGENT_PAGES: '1', AGENT_SLOTS: '1', AGENT_TEST_FREE_MB_FILE: memFile }, async (A) => {
         fs.writeFileSync(memFile, '100'); // critically low
         await until(() => /memory is critically low/.test(A.output()), { timeoutMs: 15000, what: 'the memory warning' });
         const id = await fjob();

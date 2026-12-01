@@ -10,14 +10,17 @@ import { APP, SAMPLES, Api, startServer, assert, eq, sleep } from './harness.mjs
 import { ffprobeJson } from './lib.mjs';
 import { encodeCode } from '../../public/connection-code.js';
 
-const EXE = path.join(APP, 'dist', 'SpeakSharp-Render-Setup.exe');
+// the TEST installer: its own identity and names, so this suite can never touch a real installation (`npm run installer:test`)
+const EXE = path.join(APP, 'dist', 'SpeakSharp-Render-Test-Setup.exe');
+const PROC = 'speaksharp-render-test.exe';
+const RUN_VALUE = 'SpeakSharp Render (test)';
 const until = async (fn, { timeoutMs = 60000, everyMs = 300, what = 'condition' } = {}) => { const end = Date.now() + timeoutMs; for (;;) { const v = await fn(); if (v) return v; if (Date.now() > end) throw new Error(`timed out waiting for ${what}`); await sleep(everyMs); } };
-const procs = () => (spawnSync('tasklist', ['/FI', 'IMAGENAME eq speaksharp-render.exe', '/FO', 'CSV', '/NH'], { encoding: 'utf8' }).stdout || '').split('\n').filter((l) => l.includes('speaksharp-render.exe')).length;
+const procs = () => (spawnSync('tasklist', ['/FI', `IMAGENAME eq ${PROC}`, '/FO', 'CSV', '/NH'], { encoding: 'utf8' }).stdout || '').split('\n').filter((l) => l.includes(PROC)).length;
 const ps = (cmd) => spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', cmd], { encoding: 'utf8' }).stdout || '';
 // every process (helper, browser, FFmpeg) whose command line mentions the install folder
 const leftovers = (dir) => Number(ps(`@(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like '*${dir.replaceAll("'", "''")}*' }).Count`).trim()) || 0;
-const helperCopies = (dir) => Number(ps(`@(Get-CimInstance Win32_Process -Filter "Name='speaksharp-render.exe'" | Where-Object { $_.CommandLine -like '*launch.mjs*' -and $_.ExecutablePath -like '*${dir.replaceAll("'", "''")}*' }).Count`).trim()) || 0;
-const runKey = () => spawnSync('reg', ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run', '/v', 'SpeakSharp Render'], { encoding: 'utf8' }).status === 0;
+const helperCopies = (dir) => Number(ps(`@(Get-CimInstance Win32_Process -Filter "Name='${PROC}'" | Where-Object { $_.CommandLine -like '*launch.mjs*' -and $_.ExecutablePath -like '*${dir.replaceAll("'", "''")}*' }).Count`).trim()) || 0;
+const runKey = () => spawnSync('reg', ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run', '/v', RUN_VALUE], { encoding: 'utf8' }).status === 0;
 
 // waits for the uninstaller (it hands over to a copy of itself and returns at once) to delete the folder; says what is left if it does not
 const gone = async (dir, what) => {
@@ -28,11 +31,12 @@ const gone = async (dir, what) => {
 };
 export async function installer({ test, notDone }) {
   if (process.platform !== 'win32') return notDone('INSTALL', 'Windows installer end-to-end', 'Windows only');
-  if (!fs.existsSync(EXE)) return notDone('INSTALL', 'Windows installer end-to-end', 'dist/SpeakSharp-Render-Setup.exe is not built (npm run installer)');
+  if (!fs.existsSync(EXE)) return notDone('INSTALL', 'Windows installer end-to-end', 'dist/SpeakSharp-Render-Test-Setup.exe is not built (npm run installer:test)');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-installer-'));
   const target = path.join(root, 'SpeakSharp Render');
   const S = await startServer({ dir: path.join(root, 'S'), port: 3196, compPort: 3197, env: { RENDER_MODE: 'agent', AGENT_LEASE_SECONDS: '15', AGENT_ONLINE_SECONDS: '12' } });
   const web = new Api(S.base);
+  const owner = new Api(S.base, { 'x-studio-person': 'Installer test' }); // the helper is connected under this name, so it renders this person's videos
   const newCode = async (name) => { const c = (await web.post('/api/agents', { name, pairing: true }, { headers: { 'x-studio-person': 'Installer test' } })).data; return encodeCode({ url: S.base, secret: c.secret, name: c.name, id: c.id }); };
   // the helper inherits this environment: ample memory, and render even when this laptop is on battery
   const memFile = path.join(root, 'free-mb.txt');
@@ -41,12 +45,12 @@ export async function installer({ test, notDone }) {
   const install = (code, extra = []) => spawnSync(EXE, ['/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', `/DIR=${target}`, '/MERGETASKS=!startup', ...(code ? [`/CODE=${code}`] : []), ...extra], { encoding: 'utf8', env: ENV });
   const online = async (name) => (await web.get('/api/render-status')).data.agents.some((a) => a.name === name && a.online);
   const sh = (await web.upload('/api/assets', path.join(SAMPLES, 'short.mp4'), { kind: 'video', name: 'short.mp4', dedupe: 'true', license: 'generated' })).data.meta;
-  const mkJob = async () => { const c = await web.post('/api/jobs', { templateId: 'T02', sourceAssetId: sh.id, inputs: { number: '001', hookHtml: '', challengeHtml: 'Rendered by the installed helper' }, params: { ctaDuration: 1 } }); const r = await web.post(`/api/jobs/${c.data.id}/render`); assert(r.ok, 'queue'); return c.data.id; };
+  const mkJob = async () => { const c = await owner.post('/api/jobs', { templateId: 'T02', sourceAssetId: sh.id, inputs: { number: '001', hookHtml: '', challengeHtml: 'Rendered by the installed helper' }, params: { ctaDuration: 1 } }); const r = await owner.post(`/api/jobs/${c.data.id}/render`); assert(r.ok, 'queue'); return c.data.id; };
   try {
     await test('INSTALL', 'silent install: files are placed, no administrator rights, the helper starts and connects with the code', async () => {
       const r = install(await newCode('Installed Windows PC'));
       eq(r.status, 0, `installer exit code (${r.stderr})`);
-      for (const p of ['bin/speaksharp-render.exe', 'bin/ffmpeg.exe', 'bin/ffprobe.exe', 'app/agent/launch.mjs', 'app/node_modules/playwright-core', 'config.json', 'start-helper.vbs', 'stop-helper.cmd', 'NOTICES.txt', 'unins000.exe']) assert(fs.existsSync(path.join(target, p)), `installed ${p}`);
+      for (const p of ['bin/speaksharp-render-test.exe', 'bin/ffmpeg.exe', 'bin/ffprobe.exe', 'app/agent/launch.mjs', 'app/node_modules/playwright-core', 'config.json', 'start-helper.vbs', 'stop-helper.cmd', 'NOTICES.txt', 'unins000.exe']) assert(fs.existsSync(path.join(target, p)), `installed ${p}`);
       assert(fs.readdirSync(path.join(target, 'browsers')).some((d) => /chromium_headless_shell/.test(d)), 'the browser is installed');
       assert(!fs.existsSync(path.join(target, 'pairing.txt')), 'the code file was deleted');
       const cfg = JSON.parse(fs.readFileSync(path.join(target, 'config.json'), 'utf8'));
@@ -132,7 +136,7 @@ export async function installer({ test, notDone }) {
       return 'entry created and removed';
     });
   } finally {
-    spawnSync('taskkill', ['/F', '/T', '/IM', 'speaksharp-render.exe'], { stdio: 'ignore' });
+    spawnSync('taskkill', ['/F', '/T', '/IM', PROC], { stdio: 'ignore' });
     await S.stop();
     try { fs.rmSync(root, { recursive: true, force: true }); } catch { /* temp */ }
   }

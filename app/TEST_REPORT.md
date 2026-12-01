@@ -1,6 +1,6 @@
 # SpeakSharp Studio: test report
 
-Generated 2026-11-30T12:00:50.285Z by `npm run report` from the result files in `scripts/acceptance/results/`.
+Generated 2026-12-01T09:46:50.638Z by `npm run report` from the result files in `scripts/acceptance/results/`.
 Every row below was produced by a script that actually ran. Anything that needs a person, another operating system or was not built is listed as **MANUAL / not verified** and is never counted as passed.
 
 ## Environment
@@ -16,10 +16,10 @@ Every row below was produced by a script that actually ran. Anything that needs 
 
 | Area | Checks | Pass | Fail | Manual / not automated | |
 |---|---|---|---|---|---|
-| Unit tests (`npm test`) | 53 | 53 | 0 | 0 skipped | exit 0 |
-| Phase 1 engine gate | 17 | 17 | 0 | 0 | run 2026-11-30T06:50:06Z |
-| HTTP acceptance suites (core, media, batch, misc, auth, agent) | 77 | 73 | 0 | 4 | run 2026-11-30T12:00:27Z |
-| UI smoke (real browser) | 17 | 17 | 0 | 0 | run 2026-11-30T06:47:35Z |
+| Unit tests (`npm test`) | 56 | 56 | 0 | 0 skipped | exit 0 |
+| Phase 1 engine gate | 17 | 17 | 0 | 0 | run 2026-12-01T08:59:36Z |
+| HTTP acceptance suites (core, media, batch, misc, auth, agent, people, hybrid, installer) | 97 | 93 | 0 | 4 | run 2026-12-01T09:42:27Z |
+| UI smoke (real browser) | 17 | 17 | 0 | 0 | run 2026-12-01T08:57:56Z |
 
 ## Acceptance tests A01–A12 (PRD section 12)
 
@@ -44,7 +44,7 @@ Every row below was produced by a script that actually ran. Anything that needs 
 |---|---|---|---|
 | A01 | blank draft -> edit all four files -> upload sample -> preview at 0 / reveal / end -> publish v1; Video Studio lists only published | PASS | template T04 v1, hash 2afd0fe312 |
 | A01 | editing a published template creates a draft from that version; publishing increments to v2 and v1 stays unchanged | PASS | v1 hash stable, archive hides from new jobs only |
-| A01 | Render sample from an unpublished draft: preview quality only, kept out of outputs/, labelled as a draft; broken drafts are refused | PASS | 8.4s, T11-draft-1-30cb738e.mp4 |
+| A01 | Render sample from an unpublished draft: preview quality only, kept out of outputs/, labelled as a draft; broken drafts are refused | PASS | 6.4s, T11-draft-1-2dd5754e.mp4 |
 | A02 | job A shrink 15 %, job B 25 %, master stays 20 %; code override changes only A; reset restores the snapshot | PASS | A=15, B=25, master=20; bg A 10,37,64 vs B 16,16,16 |
 | A02 | reset to defaults: params with blank values inherit the template default; unknown / invalid overrides are rejected | PASS | reveal 5 -> 1.4 on a 2 s clip |
 | A03 | source frame index advances by exactly 1 per output frame through the shrink (no jump, no restart) | PASS | 145..175 |
@@ -72,7 +72,7 @@ Every row below was produced by a script that actually ran. Anything that needs 
 | A06 | upload music and SFX with licence records; trim / loop / fades / original mute / NONE / volume 0 / SFX timing; no clipping | PASS | SFX window, loop, vol 0, NONE, offset + fades, limiter |
 | A06 | listening test for audible artefacts (human ear) | MANUAL | Needs a person: levels and timing are measured automatically, but nobody has listened to the result |
 | A07 | CSV validation: blank / default, zero, bare paths, invalid JSON, missing asset, duplicate ids, traversal, unknown params, code in cells, unknown template / music | PASS | 4 valid, 11 invalid, codes: INVALID_JSON MISSING_ASSET DUPLICATE_ID PATH_TRAVERSAL UNKNOWN_PARAM INVALID_VALUE CHALLENGE_REQUIRED TEMPLATE_NOT_FOUND |
-| A07 | good rows render despite failures; output names are unique; no job is created for invalid rows | PASS | 4 videos: a80f86fa-r2-T01-v1, a80f86fa-r3-T02-v1, a80f86fa-r4-T01-v1, a80f86fa-r15-T01-v |
+| A07 | good rows render despite failures; output names are unique; no job is created for invalid rows | PASS | 4 videos: 536e8fad-r2-T01-v1, 536e8fad-r3-T02-v1, 536e8fad-r4-T01-v1, 536e8fad-r15-T01-v |
 | A07 | failure report (CSV + JSON) lists every bad row with its reason and neutralises formula-looking cells; ZIP contains each finished video plus the report | PASS | 5 entries, all CRCs verified |
 | A07 | XLSX: text cells keep leading zeros, number-formatted cells render as shown, formulas are never evaluated | PASS | text, number format and formulas behave |
 | A07 | column mapping: differently named headers map onto the standard fields; missing columns are explained | PASS | mapping works |
@@ -88,13 +88,13 @@ Every row below was produced by a script that actually ran. Anything that needs 
 | A10 | MP4 is 1080x1920, 30 fps, H.264 yuv420p + AAC 48 kHz stereo | PASS | 1080x1920 30/1 h264 / aac |
 | A10 | duration within one frame of source + CTA (2 s + 2 s) | PASS | 4.000 s |
 | A10 | ffprobe-verified output info is reported | PASS |  |
-| A10 | a real job renders a 1080x1920 30 fps H.264/AAC MP4; logs, progress and download work | PASS | T02-v1-010-3ff00b5c.mp4, 13.7s render |
+| A10 | a real job renders a 1080x1920 30 fps H.264/AAC MP4; logs, progress and download work | PASS | T02-v1-010-2c01b251.mp4, 8.4s render |
 | A11 | preview (sandboxed runner, video element) and exported frames agree at 0, reveal-1f, reveal, reveal+1f, midpoint and CTA | PASS | opening 8.7, reveal-1f 8.7, reveal 8.7, reveal+1f 8.3, midpoint 5.6/txt 0.00, CTA 0.0 |
 | A11 | human visual approval of exported MP4s before scaling | MANUAL | Requires a person to watch the MP4s (see outputs/ and the contact sheets); automated checks cannot judge taste |
 | A12 | documentation: install and run commands, sample input, limitations, and an honest list of what is not done | PASS | README + start.cmd + sample CSV |
 | AGENT | tokens: agent endpoints need a valid bearer token (the login cookie does not count); the token cannot use the Studio API; only a hash is stored; revoking works | PASS | bearer-only, hashed at rest, revocable |
 | AGENT | RENDER_MODE=agent: with no computer connected the server does not render, the job waits in the queue | PASS | queued, nothing rendered on the server |
-| AGENT | a connected computer claims the waiting job, reports progress, renders on its own machine and uploads a verified MP4 | PASS | T02-v1-001-2450caac.mp4, 14.8s on the agent |
+| AGENT | a connected computer claims the waiting job, reports progress, renders on its own machine and uploads a verified MP4 | PASS | T02-v1-001-47fd9ebc.mp4, 5.5s on the agent |
 | AGENT | the video rendered on the agent is identical to the same video rendered by the server itself | PASS | 90 frames, within encoder tolerance (worst mean diff 0.0000) |
 | AGENT | UI: "Render computers" detects the computer: Windows gets the installer download and a code, Mac gets one line for Terminal; codes can be cancelled | PASS | Windows: download + code; Mac: one line; cancel works |
 | AGENT | cancelling a video that an agent is rendering stops the agent; the agent keeps working for the next job | PASS | stopped within a few seconds, then carried on |
@@ -113,13 +113,26 @@ Every row below was produced by a script that actually ran. Anything that needs 
 | AUTH | brute force: six wrong passwords lock the address out, even for the correct password | PASS | locked for 597 s |
 | AUTH | unsafe configurations refuse to start: listening beyond this machine without a password, missing / identical public origins, single-port without public URLs, short password | PASS | 9 unsafe configurations refused |
 | AUTH | TLS / HTTPS termination and the reverse proxy | MANUAL | Provided by Caddy in docker-compose.yml; not exercised here (no public domain). The app side (Secure cookie, public hostnames, X-Forwarded-For) is tested above |
+| HYBRID | T01: the fast renderer is used, and its MP4 matches the normal renderer: same size, frame count, duration, format, picture and sound | PASS | picture 0.9979 mean / 0.9602 worst; fast 10.5s vs normal 27.1s |
+| HYBRID | T02 (challenge visible from the first frame): the fast renderer is used and matches the normal renderer | PASS | picture 0.9980 mean / 0.9744 worst |
+| HYBRID | a source without colour tags still works (colours are converted exactly like the normal renderer does) and matches it | PASS | picture 0.9984 mean / 0.9616 worst |
+| HYBRID | T03 (freeze and rewind) cannot be built from layers: the normal renderer is used and says why, with the same result as always | PASS | info: Fast renderer not used: a filter on the video |
+| HYBRID | if the fast result does not match the browser (a deliberately flipped video), the check catches it and the normal renderer produces the video | PASS | caught, fell back, correct video |
+| HYBRID | preview quality never uses the fast renderer; cancelling a fast render stops it and leaves no files behind | PASS | previews unchanged; cancel is clean |
+| INSTALL | silent install: files are placed, no administrator rights, the helper starts and connects with the code | PASS | online; 868 MB on disk |
+| INSTALL | the installed helper renders a real video (1080x1920, 30 fps, H.264/AAC) and reports it to the Studio | PASS | T02-v1-001-2f5a3eb2.mp4, 5.9s |
+| INSTALL | Stop ends the helper and everything it started (browser, FFmpeg); starting it again twice runs only one copy | PASS | stopped, restarted, one copy |
+| INSTALL | upgrade: installing over the top keeps the connection and settings, replaces the program, and the helper comes back | PASS | connection kept, files replaced, online again |
+| INSTALL | a bad connection code does not install a broken helper silently: the installer reports it and the message tells how to fix it | PASS | reported, nothing saved |
+| INSTALL | uninstall: the helper stops, the computer disappears from the Studio, and no file, process or start-up entry is left | PASS | folder, processes, start-up entry and Studio entry all gone |
+| INSTALL | installing with the start-up task creates the sign-in entry, and uninstalling removes it | PASS | entry created and removed |
 | MAC | the Mac install files are served without a login: a valid bash script naming this Studio, an uninstall script, and a helper bundle that contains what the helper imports | PASS | scripts valid, bundle complete |
-| P6-CANCEL | cancelling a rendering job kills the whole process tree, leaves no output or work files, and the server keeps working | PASS | stopped in 586 ms at frame ~20 |
+| P6-CANCEL | cancelling a rendering job kills the whole process tree, leaves no output or work files, and the server keeps working | PASS | stopped in 532 ms at frame ~24 |
 | P6-CONCURRENCY | RENDER_CONCURRENCY=2 renders two jobs at the same time; REMOTE_IMPORT=off disables URL import | PASS | peak 2 simultaneous renders |
-| P6-PREVIEW | low-resolution preview render: 360x640 H.264 + AAC with the same timing, kept out of outputs/, downloadable | PASS | 360x640, 10.9s render, 90 KB |
+| P6-PREVIEW | low-resolution preview render: 360x640 H.264 + AAC with the same timing, kept out of outputs/, downloadable | PASS | 360x640, 9.7s render, 90 KB |
 | P6-QUEUE | a job cancelled while queued never starts | PASS | queue honours cancel |
-| P6-RECOVERY | after a hard crash mid-render the job is re-queued, completes, and finished work is untouched | PASS | crashed at frame ~25, recovered and completed |
-| P6-SEC | the server answers only on loopback, sends no CORS headers, and the composition origin is separate | PASS | not reachable on 10.21.74.137 |
+| P6-RECOVERY | after a hard crash mid-render the job is re-queued, completes, and finished work is untouched | PASS | crashed at frame ~40, recovered and completed |
+| P6-SEC | the server answers only on loopback, sends no CORS headers, and the composition origin is separate | PASS | not reachable on 192.168.1.18 |
 | P6-SEED | the three starter templates are published (T01 curiosity, T02 challenge-first, T03 freeze & rewind) and pass their own checks | PASS | T01 v1, T02 v1, T03 v1, T04 v2 |
 | P6-SSRF | remote URL import refuses private, loopback, link-local, metadata, odd-spelling, credentialed and non-http URLs | PASS | 21 refused (URL_NOT_ALLOWED, URL_INVALID) |
 | P6-STORAGE | storage report and cleanup only touch temporary files; outputs, assets and templates are never deleted | PASS | 59 MB assets, 59 MB outputs |
@@ -130,12 +143,19 @@ Every row below was produced by a script that actually ran. Anything that needs 
 | PAIR | the installed helper: setup turns a code into config.json, the helper then connects with only that file, renders a video, and --disconnect removes it from the Studio | PASS | code -> config.json -> online -> rendered -> disconnected |
 | PAIR | only one copy of the installed helper runs, and a helper older than the Studio requires stops instead of misbehaving | PASS | one copy only; too-old helper stops |
 | PAIR | guessing connection codes is rate-limited | PASS | blocked after 10 tries a minute |
+| PEOPLE | routing: a computer claims only its own person's videos; names match without regard to case; an owner cannot be faked from the request body; unnamed videos go to the server | PASS | own videos only, case-insensitive, no spoofing, unnamed -> server |
+| PEOPLE | two real computers: Anna's video renders on Anna's, Ben's on Ben's, and neither computer ever downloads the other person's source video | PASS | Anna -> Anna PC, Ben -> Ben PC, nothing crossed |
+| PEOPLE | computers belong to their owner: the list shows the owner, only the owner can remove one, "my computers online" counts yours only, and a connection code needs a name | PASS | owner shown, owner-only removal, counts per person, name required |
+| PEOPLE | a CSV batch belongs to the person who started it: every row's video carries that name | PASS | 2 rows, both Anna's |
+| PEOPLE | if the owner's computer is off, the server renders their video (and the colleague's computer does not take it) | PASS | server rendered it; Ben's computer left it alone |
+| PEOPLE | in the browser: the first visit asks for your name before anything else, the name is shown and sent, and a colleague sees your computer but cannot remove it | PASS | name asked first, shown, remembered; others cannot remove your computer |
 | PERF | drawing one video on 3 pages at once gives exactly the same frames as drawing it on one page | PASS | 90 frames identical |
-| PERF | a batch of 6 videos on one computer with 2 video slots: never more than 2 at once, all finish, free memory stays safe | PASS | 6 videos, 2 at a time, lowest free memory 434 MB |
+| PERF | a batch of 6 videos on one computer with 2 video slots: never more than 2 at once, all finish, free memory stays safe | PASS | 6 videos, 2 at a time, lowest free memory 515 MB |
 | PERF | cancelling a video drawn on several pages stops every page and FFmpeg; the agent then renders the next video | PASS | all pages stopped, then carried on |
 | PERF | low memory: the computer stops taking videos, hands a running one back to the queue, and finishes everything when memory returns | PASS | paused, handed back, completed |
-| PERF | GPU encoder (Intel Quick Sync): the video is encoded on the GPU, passes the same format checks and looks the same as the CPU video | PASS | quality score 0.9983 vs CPU |
+| PERF | GPU encoder (Intel Quick Sync): the video is encoded on the GPU, passes the same format checks and looks the same as the CPU video | PASS | quality score 0.9982 vs CPU |
 | PERF | if the GPU encode fails, the video is silently redone on the CPU and still completes | PASS | fell back to the CPU, identical frames |
+| UI | Render computers: a name typed in the box survives the 5-second refresh, Enter creates the connection, and the installer download starts | PASS | name kept, Enter works, download started |
 
 ### UI smoke checks
 

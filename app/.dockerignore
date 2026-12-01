@@ -15,3 +15,5 @@ docker-compose.yml
 installer/.tools
 installer/stage
 dist
+installer/stage-test
+installer/speaksharp-render.test.iss

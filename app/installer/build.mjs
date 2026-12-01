@@ -10,7 +10,13 @@ import { fileURLToPath } from 'node:url';
 import { traceAgentFiles, stageAgentApp, readAgentVersion } from '../src/agent-bundle.js';
 
 const APP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const STAGE = path.join(APP, 'installer', 'stage');
+// --test builds a SEPARATE test installer: its own installer identity, program name, start-up entry, Start menu folder and lock, so
+// running it (or its tests) can never touch a real installation of SpeakSharp Render on the same computer.
+const TEST = process.argv.includes('--test');
+const NAMES = TEST
+  ? { exe: 'speaksharp-render-test.exe', title: 'SpeakSharp Render (test)', guid: '0B7D3A55-9C41-4C1E-8A62-3F5E6D7A8B90', setup: 'SpeakSharp-Render-Test-Setup', stage: 'stage-test' }
+  : { exe: 'speaksharp-render.exe', title: 'SpeakSharp Render', guid: '6F2A7C1E-5B3D-4E8A-9C21-7D4B0E9A1F35', setup: 'SpeakSharp-Render-Setup', stage: 'stage' };
+const STAGE = path.join(APP, 'installer', NAMES.stage);
 const DIST = path.join(APP, 'dist');
 const say = (m) => console.log(`[installer] ${m}`);
 const die = (m) => { console.error(`[installer] ${m}`); process.exit(1); };
@@ -36,12 +42,12 @@ const copyDir = (from, to) => fs.cpSync(from, to, { recursive: true });
 fs.rmSync(STAGE, { recursive: true, force: true });
 for (const d of ['bin', 'browsers', 'app']) fs.mkdirSync(path.join(STAGE, d), { recursive: true });
 say(`staging into ${path.relative(APP, STAGE)}`);
-fs.copyFileSync(process.execPath, path.join(STAGE, 'bin', 'speaksharp-render.exe'));
+fs.copyFileSync(process.execPath, path.join(STAGE, 'bin', NAMES.exe));
 fs.copyFileSync(ffmpeg, path.join(STAGE, 'bin', 'ffmpeg.exe'));
 fs.copyFileSync(ffprobe, path.join(STAGE, 'bin', 'ffprobe.exe'));
 copyDir(shellDir, path.join(STAGE, 'browsers', path.basename(shellDir)));
 stageAgentApp(path.join(STAGE, 'app'), APP);
-for (const f of fs.readdirSync(path.join(APP, 'installer', 'files'))) fs.copyFileSync(path.join(APP, 'installer', 'files', f), path.join(STAGE, f));
+for (const f of fs.readdirSync(path.join(APP, 'installer', 'files'))) fs.writeFileSync(path.join(STAGE, f), fs.readFileSync(path.join(APP, 'installer', 'files', f), 'utf8').replaceAll('speaksharp-render.exe', NAMES.exe));
 
 // licences: FFmpeg here is a GPL build, so the notice and where to get its source travel with the installer
 const ffmpegLicence = ['LICENSE', 'LICENSE.txt'].map((n) => path.join(path.dirname(path.dirname(ffmpeg)), n)).find((p) => fs.existsSync(p));
@@ -59,10 +65,19 @@ say(`staged ${(bytes(STAGE) / 1e6).toFixed(0)} MB (${files.length} app files + p
 // ------------------------------------------------------------------ compile
 fs.mkdirSync(DIST, { recursive: true });
 say('compiling the installer (the compression step takes a few minutes)...');
-const r = spawnSync(ISCC, [`/DStage=${STAGE}`, `/DAppVersion=${version}`, `/DOutDir=${DIST}`, path.join(APP, 'installer', 'speaksharp-render.iss')], { stdio: 'inherit' });
+// the installer script is used as it is for the product; a test build compiles a copy with the names swapped
+let script = path.join(APP, 'installer', 'speaksharp-render.iss');
+if (TEST) {
+  const text = fs.readFileSync(script, 'utf8')
+    .replaceAll('6F2A7C1E-5B3D-4E8A-9C21-7D4B0E9A1F35', NAMES.guid).replaceAll('speaksharp-render.exe', NAMES.exe)
+    .replaceAll('SpeakSharp-Render-Setup', NAMES.setup).replaceAll('SpeakSharp Render', NAMES.title);
+  script = path.join(APP, 'installer', 'speaksharp-render.test.iss');
+  fs.writeFileSync(script, text);
+}
+const r = spawnSync(ISCC, [`/DStage=${STAGE}`, `/DAppVersion=${version}`, `/DOutDir=${DIST}`, script], { stdio: 'inherit' });
 if (r.status !== 0) die(`Inno Setup failed (exit ${r.status})`);
-const exe = path.join(DIST, 'SpeakSharp-Render-Setup.exe');
+const exe = path.join(DIST, `${NAMES.setup}.exe`);
 const sha = crypto.createHash('sha256').update(fs.readFileSync(exe)).digest('hex');
-fs.writeFileSync(`${exe}.sha256`, `${sha}  SpeakSharp-Render-Setup.exe\n`);
+fs.writeFileSync(`${exe}.sha256`, `${sha}  ${NAMES.setup}.exe\n`);
 say(`built ${path.relative(APP, exe)}  ${(fs.statSync(exe).size / 1e6).toFixed(0)} MB  version ${version}`);
 say(`sha256 ${sha}`);

@@ -104,6 +104,16 @@ export const PERF = {
   batchFrames: clampInt(process.env.RENDER_BATCH_FRAMES, 8, 1, 64), // consecutive frames a page takes at a time
   encoder: encoderMode,                                           // cpu = x264, auto = GPU when a test encode works, gpu = same but warns when none
   encoderThreads: clampInt(process.env.RENDER_ENCODER_THREADS, 0, 0, 64), // 0 = let FFmpeg decide
+  // universal = the browser draws and captures every frame; auto = also try the hybrid renderer (FFmpeg builds the steady
+  // stretches from a few captured layers) for templates it can reproduce, verified against the browser's render
+  engine: ['universal', 'auto', 'hybrid'].includes(String(process.env.RENDER_ENGINE || '').toLowerCase()) ? String(process.env.RENDER_ENGINE).toLowerCase() : 'auto',
+  // x264 speed/size trade-off for final videos: slower presets make smaller files at the same picture quality (CRF)
+  preset: ['ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow'].includes(String(process.env.RENDER_X264_PRESET || '').toLowerCase()) ? String(process.env.RENDER_X264_PRESET).toLowerCase() : 'medium',
+  // the hybrid renderer's encode is its bottleneck: 'fast' is 11% quicker than 'medium' with no measurable loss (whole-video SSIM 0.99721 vs 0.99725); RENDER_X264_PRESET overrides both
+  hybridPreset: process.env.RENDER_X264_PRESET ? undefined : 'fast',
+  prefetch: process.env.RENDER_PREFETCH !== '0',                            // the page loads the next source frames while it captures the current one (same pixels, less waiting)
+  capture: process.env.RENDER_CAPTURE === 'jpeg' ? 'jpeg' : 'png',          // how each drawn frame leaves the browser: lossless PNG, or JPEG (cheaper to produce)
+  jpegQuality: clampInt(process.env.RENDER_JPEG_QUALITY, 95, 50, 100),
 };
 
 export const ENGINE_VERSION = '1.0.0';

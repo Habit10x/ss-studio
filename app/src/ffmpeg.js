@@ -2,7 +2,7 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { BIN, VIDEO, LIMITS } from './config.js';
+import { BIN, VIDEO, LIMITS, PERF } from './config.js';
 import { RenderError, CancelledError } from './errors.js';
 import { audioSegments } from '../shared/segments.js';
 
@@ -79,7 +79,7 @@ export async function probeMedia(file, { signal } = {}) {
     Object.assign(meta, {
       width: w, height: h, storedWidth: v.width, storedHeight: v.height, rotation, sar,
       duration: Number(v.duration) || Number(j.format?.duration) || 0,
-      fps: parseRate(v.avg_frame_rate) || parseRate(v.r_frame_rate), videoCodec: v.codec_name,
+      fps: parseRate(v.avg_frame_rate) || parseRate(v.r_frame_rate), videoCodec: v.codec_name, pixFmt: v.pix_fmt, colorSpace: v.color_space, colorRange: v.color_range,
     });
   } else {
     meta.duration = Number(j.format?.duration) || 0;
@@ -146,6 +146,28 @@ export async function spoolFrames(file, meta, outDir, { signal } = {}) {
   return n;
 }
 
+/**
+ * Writes only the wanted frames (a sorted list of frame numbers) as numbered PNGs (000123.png ...), decoding the source once.
+ * The picture is the same as in the full spool: same filter chain.
+ */
+export async function spoolSelected(file, meta, outDir, indices, { signal } = {}) {
+  await fs.mkdir(outDir, { recursive: true });
+  const sorted = [...new Set(indices)].sort((a, b) => a - b);
+  if (!sorted.length) return 0;
+  // consecutive numbers become one between(a,b)
+  const parts = [];
+  for (let i = 0; i < sorted.length;) { let j = i; while (j + 1 < sorted.length && sorted[j + 1] === sorted[j] + 1) j++; parts.push(sorted[i] === sorted[j] ? `eq(n\\,${sorted[i]})` : `between(n\\,${sorted[i]}\\,${sorted[j]})`); i = j + 1; }
+  const tmp = path.join(outDir, 'sel');
+  await fs.mkdir(tmp, { recursive: true });
+  const r = await runProcess(BIN.ffmpeg, ['-v', 'error', '-nostdin', '-i', file, '-map', '0:v:0', '-an', '-sn', '-dn', '-vf', `${normalizeFilter(meta)},select='${parts.join('+')}'`, '-fps_mode', 'passthrough', '-start_number', '0', path.join(tmp, '%06d.png')], { signal });
+  if (r.code !== 0) throw new RenderError('DECODE_FAILED', `Could not decode the video: ${lastLine(r.stderr)}`);
+  const made = (await fs.readdir(tmp)).filter((x) => /^\d{6}\.png$/.test(x)).sort();
+  // the k-th file is the k-th wanted frame (frames come out in order); a source that ends early yields fewer
+  for (let k = 0; k < made.length && k < sorted.length; k++) await fs.rename(path.join(tmp, made[k]), path.join(outDir, frameName(sorted[k])));
+  await fs.rm(tmp, { recursive: true, force: true });
+  return Math.min(made.length, sorted.length);
+}
+
 /** Extracts one normalised frame (same filter chain as the spool, so it is the same picture). */
 export async function extractFrame(file, meta, index, outFile, { signal } = {}) {
   await fs.mkdir(path.dirname(outFile), { recursive: true });
@@ -162,11 +184,11 @@ export async function extractFrame(file, meta, index, outFile, { signal } = {}) 
  * @param plan.events    [{ path, start, offset, duration, volume, loop, fadeIn, fadeOut, fileDuration }]
  * @param plan.total     total output seconds
  */
-export function buildAudioPlan({ source, events, total }) {
+export function buildAudioPlan({ source, events, total, firstInput = 1 }) {
   const inputArgs = [];
   const chains = [];
   const labels = [];
-  let next = 1;
+  let next = firstInput;
   const stereo = `aresample=${SR},aformat=sample_fmts=fltp:channel_layouts=stereo`;
   const ms = (s) => Math.max(0, Math.round(s * 1000));
   const num = (n) => Number(n.toFixed(6));
@@ -267,6 +289,16 @@ export async function chooseEncoder(mode, quality = 'final') {
  * `video` is the encoder from chooseEncoder (default: x264 on the CPU); `threads` limits x264's threads (0 = automatic).
  * Returns { write(buf), end(), done, failed() }.
  */
+/** Everything after the filter graph: video codec and settings, colour tags, audio codec, exact length, MP4 container. */
+export function encodeOutputArgs({ outFile, totalFrames, total, video = CPU_ENCODER, threads = 0, preset = PERF.preset }) {
+  const gpu = video.gpu;
+  const videoArgs = gpu
+    ? ['-c:v', video.name, ...video.args, ...(process.env.STUDIO_TEST_BREAK_GPU === '1' ? ['-studio_test_bad_option', '1'] : []), '-r', String(VIDEO.fps)]
+    : ['-c:v', 'libx264', ...(threads > 0 ? ['-threads', String(threads)] : []), '-preset', preset, '-crf', String(VIDEO.crf), '-pix_fmt', 'yuv420p', '-r', String(VIDEO.fps)];
+  return [...videoArgs, '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv',
+    '-c:a', 'aac', '-b:a', '192k', '-ar', String(SR), '-ac', '2', '-frames:v', String(totalFrames), '-t', total.toFixed(6), '-movflags', '+faststart', outFile];
+}
+
 export function startEncoder({ outFile, totalFrames, total, audio, quality = 'final', frameCodec = 'png', signal, video = CPU_ENCODER, threads = 0 }) {
   const preview = quality === 'preview';
   const gpu = !preview && video.gpu;
@@ -276,7 +308,7 @@ export function startEncoder({ outFile, totalFrames, total, audio, quality = 'fi
   const videoArgs = gpu
     // STUDIO_TEST_BREAK_GPU is a test hook: it makes the GPU encode fail so the fallback to x264 can be proven
     ? ['-c:v', video.name, ...video.args, ...(process.env.STUDIO_TEST_BREAK_GPU === '1' ? ['-studio_test_bad_option', '1'] : []), '-r', String(VIDEO.fps)]
-    : ['-c:v', 'libx264', ...(threads > 0 ? ['-threads', String(threads)] : []), '-preset', preview ? 'veryfast' : 'medium', '-crf', String(preview ? 28 : VIDEO.crf), '-pix_fmt', 'yuv420p', '-r', String(VIDEO.fps)];
+    : ['-c:v', 'libx264', ...(threads > 0 ? ['-threads', String(threads)] : []), '-preset', preview ? 'veryfast' : PERF.preset, '-crf', String(preview ? 28 : VIDEO.crf), '-pix_fmt', 'yuv420p', '-r', String(VIDEO.fps)];
   const args = [
     '-hide_banner', '-loglevel', 'error', '-y', '-nostdin',
     '-f', 'image2pipe', '-c:v', frameCodec === 'jpeg' ? 'mjpeg' : 'png', '-framerate', String(VIDEO.fps), '-i', 'pipe:0',

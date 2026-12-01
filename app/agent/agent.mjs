@@ -23,7 +23,7 @@ import { killAllChildren, detectGpuEncoder } from '../src/ffmpeg.js';
 import { BIN } from '../src/config.js';
 import { LEVELS, plan, admit, pressure, snapshot, diskFreeGb, onBattery } from './governor.mjs';
 
-const VERSION = '1.1.0';
+const VERSION = '1.2.0';
 const argv = process.argv.slice(2);
 const arg = (n) => { const i = argv.indexOf(`--${n}`); return i >= 0 ? argv[i + 1] : undefined; };
 const flag = (n) => argv.includes(`--${n}`);
@@ -72,7 +72,8 @@ if (!/^https?:\/\//.test(BASE) || !TOKEN) {
 }
 // only one copy of the installed helper may run (a named pipe / socket is the lock; the system frees it if we crash)
 if (process.env.AGENT_SINGLE === '1') {
-  const sock = process.platform === 'win32' ? String.raw`\\.\pipe\speaksharp-render-${process.env.USERNAME || 'user'}` : path.join(os.tmpdir(), `speaksharp-render-${process.getuid?.() ?? 'u'}.sock`);
+  const lockId = path.basename(process.execPath).replace(/\.exe$/i, '').replace(/^(?!speaksharp-render).*/i, 'speaksharp-render'); // 'speaksharp-render' or 'speaksharp-render-test'
+  const sock = process.platform === 'win32' ? String.raw`\\.\pipe\${lockId}-${process.env.USERNAME || 'user'}` : path.join(os.tmpdir(), `speaksharp-render-${process.getuid?.() ?? 'u'}.sock`);
   const tryListen = () => new Promise((resolve) => { const s = net.createServer(); s.once('error', (e) => resolve(e.code)); s.listen(sock, () => resolve(s)); });
   let lock = await tryListen();
   if (typeof lock === 'string' && process.platform !== 'win32') { // a socket file left by a crash: remove it if nobody answers

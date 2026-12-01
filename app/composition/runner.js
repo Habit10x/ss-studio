@@ -132,12 +132,25 @@ async function boot() {
   return info;
 }
 
+// Loading and decoding a source frame took about a third of the time of a frame. Frames are used in order, so the next few
+// are requested ahead (their decoded image stays in the browser's cache): same pixels, but the wait overlaps with the screenshot.
+const preloaded = new Map();
+function prefetch(idx) {
+  if (!payload.prefetch || idx < 0 || idx >= frameCount || preloaded.has(idx)) return;
+  const im = new Image();
+  im.src = `${base}/frames/${pad6(idx)}.png`;
+  im.decode().catch(() => {});
+  preloaded.set(idx, im);
+  if (preloaded.size > 16) preloaded.delete(preloaded.keys().next().value);
+}
 async function applyFrame(idx) {
   if (mode === 'export') {
     if (idx === currentIdx) return;
+    const dir = idx >= currentIdx ? 1 : -1; // forward, or backwards while a template rewinds the clip
     frame.src = `${base}/frames/${pad6(idx)}.png`;
     try { await frame.decode(); } catch { throw new Error(`Source frame ${idx} could not be loaded`); }
     currentIdx = idx;
+    for (let k = 1; k <= 3; k++) prefetch(idx + dir * k);
   }
 }
 
@@ -145,11 +158,15 @@ async function applyFrame(idx) {
 async function renderFrame(i) {
   const t = i / FPS;
   const idx = sourceFrameIndex(segments, t, frameCount, FPS);
+  const a0 = performance.now();
   await applyFrame(idx);
+  const a1 = performance.now();
   await mod.renderAt(t, ctx);
   void $('stage').offsetHeight;
+  const a2 = performance.now();
   await settle();
-  return { t, idx };
+  const a3 = performance.now();
+  return { t, idx, ms: { apply: a1 - a0, render: a2 - a1, settle: a3 - a2 } };
 }
 
 function isShown(el, stage) {
@@ -218,7 +235,144 @@ async function previewSeek(t, playing) {
   await mod.renderAt(t, ctx);
 }
 
-window.__runner = { ready: null, info: () => info, renderFrame, checkLayout, mode, violations: () => [...violations] };
+// ---------------------------------------------------------------- hybrid fast rendering support (see src/hybrid.js)
+// Looks at the template WITHOUT taking screenshots (is it plain "video in a window + graphics"? when does its look change?),
+// and shows the stage one layer at a time so the engine can capture "behind the video", "in front of the video" and "the
+// exact shape of the video window" separately. Anything unusual makes the template ineligible: the normal renderer is used.
+// one-pixel pictures made with a canvas (a hand-written GIF turned out transparent where white was wanted)
+const solid = (color) => { const c = document.createElement('canvas'); c.width = c.height = 1; if (color) { const g = c.getContext('2d'); g.fillStyle = color; g.fillRect(0, 0, 1, 1); } return c.toDataURL('image/png'); };
+const GIF_CLEAR = solid(null);
+const GIF_WHITE = solid('#ffffff');
+const VISUAL_PROPS = ['display', 'visibility', 'opacity', 'transform', 'translate', 'rotate', 'scale', 'transform-origin', 'position', 'top', 'left', 'right', 'bottom', 'width', 'height',
+  'margin-top', 'margin-left', 'margin-right', 'margin-bottom', 'padding-top', 'padding-left', 'padding-right', 'padding-bottom', 'z-index', 'overflow-x', 'overflow-y', 'color',
+  'background-color', 'background-image', 'background-position', 'background-size', 'border-top-width', 'border-top-color', 'border-left-width', 'border-left-color', 'border-right-width',
+  'border-right-color', 'border-bottom-width', 'border-bottom-color', 'border-top-left-radius', 'border-top-right-radius', 'border-bottom-left-radius', 'border-bottom-right-radius',
+  'box-shadow', 'text-shadow', 'filter', 'backdrop-filter', 'clip-path', 'mask-image', 'mix-blend-mode', 'outline-width', 'outline-color', 'font-family', 'font-size', 'font-weight',
+  'font-style', 'letter-spacing', 'word-spacing', 'line-height', 'text-align', 'text-transform', 'text-decoration-line', 'white-space', 'object-fit', 'object-position', 'fill', 'stroke',
+  'stroke-width', 'stroke-dashoffset', 'flex-direction', 'justify-content', 'align-items', 'gap', '-webkit-text-stroke-width', '-webkit-text-stroke-color'];
+const hyb = (() => {
+  const stageEl = () => $('stage');
+  // the elements between the source frame and the stage (the "window" the video plays in)
+  const chain = () => { const out = []; for (let n = frame.parentElement; n && n !== stageEl(); n = n.parentElement) out.push(n); return out; };
+  const hash = (s) => {
+    let h1 = 0xdeadbeef ^ s.length; let h2 = 0x41c6ce57 ^ s.length;
+    for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); h1 = Math.imul(h1 ^ c, 2654435761); h2 = Math.imul(h2 ^ c, 1597334677); }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return (h2 >>> 0) * 4294967296 + (h1 >>> 0);
+  };
+  const styleKey = (el, props) => { const cs = getComputedStyle(el); let s = ''; for (const p of props) s += cs.getPropertyValue(p) + ';'; return s; };
+  const FRAME_PROPS = ['display', 'visibility', 'opacity', 'transform', 'translate', 'rotate', 'scale', 'width', 'height', 'object-fit', 'object-position', 'filter'];
+  // one number that changes whenever anything but the video picture changes
+  const signature = () => {
+    const st = stageEl();
+    let s = styleKey(frame, FRAME_PROPS) + '@';
+    for (const el of [st, ...st.querySelectorAll('*')]) {
+      if (el === frame) continue;
+      s += el.tagName + '|' + styleKey(el, VISUAL_PROPS);
+      if (el.tagName === 'IMG') s += el.getAttribute('src');
+      for (const n of el.childNodes) if (n.nodeType === 3) s += n.textContent;
+      s += '#';
+    }
+    return hash(s);
+  };
+  const structural = () => {
+    const st = stageEl();
+    const out = [];
+    if (frame.tagName !== 'IMG') out.push('the source frame is not an image');
+    if (st.querySelector('canvas, svg, video, iframe, object, embed')) out.push('the template uses canvas, svg, video, iframe or embed elements');
+    for (const el of chain()) {
+      if (el.children.length !== 1) out.push('the video window holds other content');
+      for (const n of el.childNodes) if (n.nodeType === 3 && n.textContent.trim()) out.push('the video window holds text');
+    }
+    return out;
+  };
+  // things that would change the video picture in ways FFmpeg does not reproduce
+  const unsafe = (el) => {
+    const cs = getComputedStyle(el);
+    if (cs.filter !== 'none' || cs.backdropFilter !== 'none') return 'a filter on the video';
+    if (cs.mixBlendMode !== 'normal') return 'a blend mode on the video';
+    if (cs.clipPath !== 'none' || (cs.maskImage && cs.maskImage !== 'none')) return 'a clip-path or mask on the video';
+    if (cs.boxShadow !== 'none') return 'a shadow on the video window';
+    if (cs.backgroundImage !== 'none' || !/rgba\(0, 0, 0, 0\)|transparent/.test(cs.backgroundColor)) return 'a background on the video window';
+    for (const side of ['Top', 'Right', 'Bottom', 'Left']) if (parseFloat(cs['border' + side + 'Width']) > 0 && cs['border' + side + 'Style'] !== 'none') return 'a border on the video window';
+    if (cs.transform !== 'none') { const m = new DOMMatrix(cs.transform); if (Math.abs(m.b) > 1e-6 || Math.abs(m.c) > 1e-6 || m.a <= 0 || m.d <= 0) return 'a rotation or skew on the video'; }
+    if (cs.rotate !== 'none' && cs.rotate !== '0deg') return 'a rotation on the video';
+    return '';
+  };
+  const render = async (i) => { await mod.renderAt(i / FPS, ctx); void stageEl().offsetHeight; };
+  async function probe(total) {
+    const problems = new Set(structural());
+    const sigs = new Array(total);
+    frame.src = GIF_CLEAR;
+    try { await frame.decode(); } catch { /* a 1x1 placeholder */ }
+    for (let i = 0; i < total; i++) {
+      if (sourceFrameIndex(segments, i / FPS, frameCount, FPS) !== Math.min(i, frameCount - 1)) problems.add('the template changes the order or speed of the source video');
+      await render(i);
+      for (const el of [frame, ...chain()]) { const u = unsafe(el); if (u) problems.add(u); }
+      sigs[i] = signature();
+    }
+    currentIdx = -1;
+    return { sigs, problems: [...problems] };
+  }
+  // where the video is shown at frame i, in stage pixels (only for frames the engine wants to build from layers)
+  async function geometryAt(i) {
+    await render(i);
+    const st = stageEl();
+    const sr = st.getBoundingClientRect();
+    const ch = chain();
+    const clips = ch.filter((n) => { const o = getComputedStyle(n); return o.overflowX !== 'visible' || o.overflowY !== 'visible'; });
+    if (clips.length > 1) return { ok: false, reason: 'more than one clipping container around the video' };
+    const cs = getComputedStyle(frame);
+    if (cs.display === 'none' || cs.visibility === 'hidden' || ch.some((n) => getComputedStyle(n).display === 'none' || getComputedStyle(n).visibility === 'hidden')) return { ok: true, hidden: true };
+    let op = 1;
+    for (const n of [frame, ...ch]) op *= parseFloat(getComputedStyle(n).opacity);
+    if (Math.abs(op - 1) > 1e-6) return { ok: false, reason: 'the video is partly transparent' };
+    if (cs.objectFit !== 'cover' && cs.objectFit !== 'fill') return { ok: false, reason: 'object-fit ' + cs.objectFit + ' is not supported' };
+    if (cs.objectFit === 'cover' && !/^(50% 50%|center center)$/.test(cs.objectPosition)) return { ok: false, reason: 'the video is not centred in its window' };
+    const r = frame.getBoundingClientRect();
+    if (clips[0]) {
+      const c = clips[0].getBoundingClientRect();
+      if (Math.abs(c.left - r.left) > 0.5 || Math.abs(c.top - r.top) > 0.5 || Math.abs(c.width - r.width) > 0.5 || Math.abs(c.height - r.height) > 0.5) return { ok: false, reason: 'the video does not fill its window' };
+    }
+    const box = { x: r.left - sr.left, y: r.top - sr.top, w: r.width, h: r.height };
+    if (![box.x, box.y, box.w, box.h].every((v) => Math.abs(v - Math.round(v)) < 0.02)) return { ok: false, reason: 'the video window is not on whole pixels' };
+    return { ok: true, box: { x: Math.round(box.x), y: Math.round(box.y), w: Math.round(box.w), h: Math.round(box.h) }, fit: cs.objectFit };
+  }
+  // put the template in the state of frame i and wait until it is painted
+  async function prepare(i) { await render(i); await settle(); }
+  const saved = new Map();
+  const setStyle = (el, css) => { if (!saved.has(el)) saved.set(el, el.getAttribute('style')); el.style.cssText += ';' + css; };
+  const restore = () => { for (const [el, s] of saved) { if (s === null) el.removeAttribute('style'); else el.setAttribute('style', s); } saved.clear(); };
+  // 'below' = everything behind the video; 'above' = everything in front of it (transparent background); 'mask' = white where the
+  // video shows (its exact window shape, antialiased the way the browser clips it); 'normal' = put everything back
+  async function show(kind) {
+    restore();
+    const st = stageEl();
+    const kids = [...st.children];
+    const topEl = chain().at(-1) || frame;
+    const zi = (el) => parseInt(getComputedStyle(el).zIndex, 10) || 0;
+    const above = (k) => k !== topEl && (zi(k) > zi(topEl) || (zi(k) === zi(topEl) && kids.indexOf(k) > kids.indexOf(topEl)));
+    const hide = (el) => setStyle(el, 'visibility:hidden !important');
+    if (kind === 'normal') { frame.src = GIF_CLEAR; currentIdx = -1; return true; }
+    if (kind === 'below') { hide(topEl); kids.filter(above).forEach(hide); }
+    else if (kind === 'above') {
+      hide(topEl);
+      kids.filter((k) => k !== topEl && !above(k)).forEach(hide);
+      for (const el of [st, document.documentElement, document.body]) setStyle(el, 'background:transparent !important');
+    } else if (kind === 'mask') {
+      kids.filter((k) => k !== topEl).forEach(hide);
+      setStyle(st, 'background:#000 !important');
+      frame.src = GIF_WHITE;
+      try { await frame.decode(); } catch { /* 1x1 */ }
+    } else if (kind === 'hiddenVideo') { hide(topEl); }
+    await settle();
+    return true;
+  }
+  return { probe, geometryAt, prepare, show };
+})();
+
+window.__runner = { ready: null, info: () => info, renderFrame, checkLayout, mode, violations: () => [...violations], hybrid: mode === 'export' ? hyb : null };
 window.__runner.ready = boot().then((i) => { post({ type: 'ready', info: i }); return true; }).catch((e) => {
   window.__runnerError = e.message;
   post({ type: 'error', message: e.message });

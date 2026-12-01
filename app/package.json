@@ -22,7 +22,8 @@
     "render": "node scripts/render-cli.mjs",
     "agent": "node agent/agent.mjs",
     "bench": "node scripts/perf-bench.mjs",
-    "installer": "node installer/build.mjs"
+    "installer": "node installer/build.mjs",
+    "installer:test": "node installer/build.mjs --test"
   },
   "dependencies": {
     "animejs": "4.5.0",
