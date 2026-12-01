@@ -329,7 +329,7 @@ export function createVideoStudio({ library }) {
     if (!j) return;
     const p = j.progress; const pct = p?.total ? Math.round((p.frame / p.total) * 100) : j.state === 'completed' ? 100 : 0;
     const active = ['queued', 'rendering'].includes(j.state);
-    jobBox.append(h('h2', { text: 'Job' }),
+    jobBox.append(...[h('h2', { text: 'Job' }),
       h('div', {}, pill(j.state, stateClass(j.state)), j.request.quality === 'preview' ? pill('preview quality', 'gray') : null, (j.agent || j.output?.agent) ? pill(`on ${j.agent?.name || j.output.agent}`, 'info') : null, h('small', { class: 'muted', text: ` ${j.id.slice(0, 8)}${j.overriddenFiles?.length ? ` · code overrides: ${j.overriddenFiles.join(', ')}` : ''}` })),
       active || j.state === 'completed' ? h('div', { class: `progress${j.state === 'completed' ? ' done' : ''}` }, h('div', { style: { width: `${pct}%` } })) : null,
       active ? h('div', { class: 'row' }, h('small', { class: 'muted', text: p ? `${p.phase}${p.total ? ` · frame ${p.frame}/${p.total}` : ''}` : 'waiting...' }), h('button', { class: 'danger small fixed', text: 'Cancel', onClick: cancelJob })) : null,
@@ -339,7 +339,7 @@ export function createVideoStudio({ library }) {
       problemList((j.output?.layoutWarnings || []).map((m) => ({ message: m })), 'warn', 'Layout checks'),
       j.state === 'completed' ? h('div', {}, h('video', { controls: true, src: `/api/jobs/${j.id}/output?inline=1`, style: { width: '100%', maxWidth: '260px', borderRadius: '8px', background: '#000' } }),
         h('div', { class: 'row' }, h('a', { href: `/api/jobs/${j.id}/output`, download: j.output.filename }, h('button', { class: 'primary', text: `Download ${j.output.filename}` })), h('small', { class: 'muted', text: `${j.output.info.width}x${j.output.info.height} · ${j.output.info.codec} · ${j.output.info.audio} · ${fmtBytes(j.output.info.bytes)} · rendered in ${(j.output.renderMs / 1000).toFixed(1)}s` }))) : null,
-      h('details', {}, h('summary', { text: `Log (${j.logs?.length || 0})` }), h('div', { class: 'logbox' }, (j.logs || []).map((l) => h('div', { class: l.level, text: `${l.t.slice(11, 19)} ${l.msg}` })))));
+      h('details', {}, h('summary', { text: `Log (${j.logs?.length || 0})` }), h('div', { class: 'logbox' }, (j.logs || []).map((l) => h('div', { class: l.level, text: `${l.t.slice(11, 19)} ${l.msg}` }))))].filter(Boolean)); // append() would print a null child as the word "null"
   }
 
   async function openJob(id) {

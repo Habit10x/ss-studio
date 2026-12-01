@@ -203,6 +203,7 @@ async function attemptHybrid({ page, contexts, info, totalFrames, total, frameCo
     if (PERF.ffmpegBackend === 'rendi' && !rendiEnabled()) log('warn', 'RENDER_FFMPEG=rendi but RENDI_API_KEY is not set: encoding on this computer');
     let remoteStats = null;
     if (useRendi) {
+      log('info', 'Encoding on Rendi (cloud); this step shows no frame counter until it finishes');
       try {
         remoteStats = await compose(true);
         log('info', `Encoded on Rendi (cloud): FFmpeg ran ${Number(remoteStats.runSeconds).toFixed(1)} s on ${remoteStats.vcpu} vCPU; upload ${(remoteStats.uploadMs / 1000).toFixed(1)} s (${(remoteStats.uploadedBytes / 1048576).toFixed(1)} MB), download ${(remoteStats.downloadMs / 1000).toFixed(1)} s`);
@@ -212,6 +213,7 @@ async function attemptHybrid({ page, contexts, info, totalFrames, total, frameCo
         await fs.rm(tmpOut, { force: true }).catch(() => {});
       }
     }
+    else if (PERF.ffmpegBackend === 'auto') log('info', 'Encoding on this server (Rendi is not set up: add RENDI_API_KEY, or it was refused a moment ago)');
     if (!remoteStats) await compose(false);
     const encodedAt = performance.now();
     onProgress({ phase: 'verify', frame: totalFrames, total: totalFrames });
