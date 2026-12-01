@@ -23,7 +23,7 @@ import { killAllChildren, detectGpuEncoder } from '../src/ffmpeg.js';
 import { BIN } from '../src/config.js';
 import { LEVELS, plan, admit, pressure, snapshot, diskFreeGb, onBattery } from './governor.mjs';
 
-const VERSION = '1.2.0';
+const VERSION = '1.3.0';
 const argv = process.argv.slice(2);
 const arg = (n) => { const i = argv.indexOf(`--${n}`); return i >= 0 ? argv[i + 1] : undefined; };
 const flag = (n) => argv.includes(`--${n}`);
@@ -138,7 +138,9 @@ let current = plan(settings, snapshot());
 let tuned = cfg.tuned || null;
 const encoderMode = () => (settings.encoder === 'auto' ? (tuned?.encoder === 'gpu' ? 'gpu' : 'cpu') : settings.encoder);
 const effectivePlan = () => {
-  const p = plan({ ...settings, pages: settings.pages ?? (tuned?.pages ? Math.min(tuned.pages, plan(settings, snapshot()).pages) : undefined) }, snapshot());
+  const p = plan(settings, snapshot());
+  // the speed test's best page count is the most a lone video draws with; it is not fixed, so a busy machine still shares the threads
+  if (settings.pages === undefined && tuned?.pages) p.pages = Math.max(1, Math.min(tuned.pages, p.pages));
   return p;
 };
 
@@ -175,7 +177,7 @@ async function handle(spec, comp, entry) {
           template: spec.template, config: spec.config, inputs: spec.inputs, params: spec.params,
           source: { path: sourcePath, meta: spec.source.meta, normFrames: spec.source.normFrames }, assets, comp,
           quality: spec.quality, outFile: out, workDir: path.join(work, 'work'), signal: ac.signal, log,
-          pages, encoder: encoderMode(), encoderThreads: current.encoderThreads,
+          pages, encoder: encoderMode(), encoderThreads: entry.encoderThreads ?? current.encoderThreads,
           onProgress: (p) => { state.progress = p; if (running.size === 1 && p.phase === 'render' && p.frame % 60 === 0) process.stdout.write(`\r${stamp()}  [${tag}] frame ${p.frame}/${p.total}   `); },
         });
         break;
@@ -299,7 +301,7 @@ while (!stopping) {
       waitingFor = '';
       const { job } = await call('POST', '/api/agent/claim', { timeoutMs: 20_000 });
       if (!job) break;
-      const entry = { pages: verdict.pages, reason: null, abort: null };
+      const entry = { pages: verdict.pages, encoderThreads: verdict.encoderThreads, reason: null, abort: null };
       running.set(job.jobId, entry);
       lastBeat = 0;
       handle(job, comp, entry).catch((e) => say(`unexpected error: ${e.message}`)).finally(() => { running.delete(job.jobId); lastBeat = 0; });

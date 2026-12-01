@@ -211,6 +211,32 @@ export async function misc({ api, server, test, state, notDone }) {
     } finally { await s2.stop(); try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* temp */ } }
   });
 
+  await test('P6-AUTO-CONCURRENCY', 'RENDER_CONCURRENCY=auto sizes the pool to the machine and renders that many jobs in parallel instead of one after another', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-accept3-'));
+    const s3 = await startServer({ dir, port: 3122, compPort: 3123, env: { RENDER_CONCURRENCY: 'auto' } });
+    try {
+      const a3 = new Api(s3.base);
+      const conc = (await a3.get('/api/health')).data.queue.concurrency;
+      const expected = Math.max(1, Math.min(8, Math.floor(Math.floor(os.cpus().length * 0.75))));
+      eq(conc, expected, 'auto concurrency follows the CPU count (fast level = 75% of threads, one page each)');
+      const short = await upShort(a3);
+      const n = Math.min(conc + 1, 4), ids = [];
+      for (let i = 0; i < n; i++) { const j = (await a3.post('/api/jobs', { templateId: 'T02', sourceAssetId: short.id, inputs: { ...INPUTS, number: `a${i}` }, params: { ctaDuration: 2 }, draft: false })).data; await a3.post(`/api/jobs/${j.id}/render`); ids.push(j.id); }
+      let peak = 0;
+      for (let i = 0; i < 1200; i++) {
+        const states = await Promise.all(ids.map(async (id) => (await a3.get(`/api/jobs/${id}`)).data.state));
+        peak = Math.max(peak, states.filter((s) => s === 'rendering').length);
+        if (states.every((s) => s === 'completed')) break;
+        if (states.some((s) => s === 'failed')) throw new Error('a parallel job failed');
+        await sleep(250);
+      }
+      assert(peak >= 1 && peak <= conc, `never more than ${conc} at once (peak ${peak})`);
+      if (conc > 1) assert(peak > 1, `ran in parallel (peak ${peak})`);
+      eq(fs.readdirSync(s3.outDir).length, n, 'every job produced an output');
+      return `auto = ${conc} at once on ${os.cpus().length} threads; ${n} jobs, peak ${peak} simultaneous`;
+    } finally { await s3.stop(); try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* temp */ } }
+  });
+
   // ------------------------------------------------------------------ A12
   await test('A12', 'documentation: install and run commands, sample input, limitations, and an honest list of what is not done', async () => {
     const readme = fs.readFileSync(path.join(APP, 'README.md'), 'utf8');

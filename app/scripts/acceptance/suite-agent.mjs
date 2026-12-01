@@ -204,7 +204,7 @@ export async function agent({ test, notDone }) {
         eq(m.hits.length, 0, 'no installer download is started for a Mac');
         assert(/Terminal/.test(await m.page.locator('.modal').innerText()), 'Terminal instructions are shown');
         assert(m.problems.length === 0, `console errors: ${m.problems.join(' | ')}`);
-        const pm = (await web.get('/api/agents')).data.find((x) => x.name === 'Mac mini');
+        const pm = (await web.get('/api/agents', { headers: { 'x-studio-person': 'Tester' } })).data.find((x) => x.name === 'Mac mini');
         await web.del(`/api/agents/${pm.id}`, { headers: { 'x-studio-person': 'Tester' } });
       } finally { await browser.close(); }
       return 'Windows: download + code; Mac: one line; cancel works';
@@ -294,7 +294,7 @@ export async function agent({ test, notDone }) {
       await page.locator('.modal input').press('Enter');
       await page.waitForSelector('.modal .tabs', { timeout: 15000 });
       await until(() => hits.length > 0, { timeoutMs: 8000, what: 'the installer download' });
-      const mine = (await web.get('/api/agents')).data.find((a) => a.name === 'Typed PC');
+      const mine = (await web.get('/api/agents', { headers: { 'x-studio-person': 'Tester' } })).data.find((a) => a.name === 'Typed PC');
       await web.del(`/api/agents/${mine.id}`, { headers: { 'x-studio-person': 'Tester' } });
       return 'name kept, Enter works, download started';
     } finally { await browser.close(); }
@@ -305,7 +305,7 @@ export async function agent({ test, notDone }) {
     const redeem = (secret) => fetch(pairUrl, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ secret }) });
     const c1 = (await web.post('/api/agents', { name: 'Code PC', pairing: true }, AS_SUITE)).data;
     assert(c1.secret && !c1.token, 'creating a connection returns a code secret, never a token');
-    const list = JSON.stringify((await web.get('/api/agents')).data);
+    const list = JSON.stringify((await web.get('/api/agents', AS_SUITE)).data);
     assert(!list.includes(c1.secret) && /waiting|pending/.test(list), 'the secret is not listed; the computer is listed as waiting');
     const disk = fs.readFileSync(path.join(S.dataDir, 'agents.json'), 'utf8');
     assert(!disk.includes(c1.secret), 'only a hash of the secret is stored');
@@ -348,11 +348,11 @@ export async function agent({ test, notDone }) {
     const child = spawn(process.execPath, [path.join(APP, 'agent', 'agent.mjs'), '--config', cfg, '--cache', path.join(dir, 'cache'), '--poll-ms', '400'], { cwd: APP, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env, AGENT_ONLY_PLUGGED_IN: '0', AGENT_TEST_FREE_MB_FILE: AMPLE_MEMORY, AGENT_LOG: path.join(dir, 'logs', 'agent.log') } });
     let out = ''; child.stdout.on('data', (d) => { out += d; }); child.stderr.on('data', (d) => { out += d; });
     try {
-      await until(async () => (await web.get('/api/render-status')).data.agents.some((a) => a.name === 'Installed PC' && a.online), { timeoutMs: 90000, what: 'the installed helper to come online' });
+      await until(async () => (await web.get('/api/render-status', AS_SUITE)).data.agents.some((a) => a.name === 'Installed PC' && a.online), { timeoutMs: 90000, what: 'the installed helper to come online' });
       // the helper was connected under the name "Suite", so it renders Suite's videos (a computer never takes someone else's or an unnamed video)
       const suiteApi = new Api(S.base, { ...web.defaultHeaders, 'x-studio-person': 'Suite' });
       const id = await mkJob(suiteApi, shortAsset);
-      const job = await until(async () => { const x = (await web.get(`/api/jobs/${id}`)).data; return ['completed', 'failed', 'cancelled'].includes(x.state) ? x : null; }, { timeoutMs: 180000, everyMs: 250, what: 'the installed helper to render' });
+      const job = await until(async () => { const x = (await suiteApi.get(`/api/jobs/${id}`)).data; return ['completed', 'failed', 'cancelled'].includes(x?.state) ? x : null; }, { timeoutMs: 180000, everyMs: 250, what: 'the installed helper to render' }); // polled as the owner: other people's jobs answer "not found"
       eq(job.state, 'completed', `rendered (${job.error?.message})`);
       eq(job.output.agent, 'Installed PC', 'rendered by the installed helper');
       assert(fs.existsSync(path.join(dir, 'logs', 'agent.log')) && /connected to the Studio/.test(fs.readFileSync(path.join(dir, 'logs', 'agent.log'), 'utf8')), 'it wrote its log file');
@@ -362,7 +362,7 @@ export async function agent({ test, notDone }) {
     }
     const gone = spawnSync(process.execPath, [path.join(APP, 'agent', 'agent.mjs'), '--disconnect', '--config', cfg], { encoding: 'utf8' });
     eq(gone.status, 0, `disconnect exits cleanly: ${gone.stderr}`);
-    assert(!(await web.get('/api/agents')).data.some((a) => a.name === 'Installed PC'), 'the Studio no longer lists the computer');
+    assert(!(await web.get('/api/agents', AS_SUITE)).data.some((a) => a.name === 'Installed PC'), 'the Studio no longer lists the computer');
     eq((await raw('POST', '/api/agent/heartbeat', saved.token, { info: {} })).status, 401, 'its token stops working');
     return 'code -> config.json -> online -> rendered -> disconnected';
   });
@@ -524,6 +524,28 @@ export async function agent({ test, notDone }) {
         assert(maxAtOnce === 2, 'it really did two at the same time');
         assert(minFree > 250 * 1048576, `free memory stayed above 250 MB (lowest ${Math.round(minFree / 1048576)} MB)`);
         return `6 videos, ${maxAtOnce} at a time, lowest free memory ${Math.round(minFree / 1048576)} MB`;
+      });
+    });
+
+    await test('PERF', 'default settings, one computer, one batch: several uploaded videos render at the same time (videos first, not pages first)', async () => {
+      // no AGENT_SLOTS / AGENT_PAGES: what a normal install does. "fast" = 75% of the threads, one video per thread
+      return withAgent('Default plan', { AGENT_PERFORMANCE: 'fast' }, async () => {
+        const expected = Math.max(1, Math.min(8, Math.floor(os.cpus().length * 0.75)));
+        const ids = [];
+        for (let i = 0; i < Math.min(expected + 2, 6); i++) ids.push(await fjob());
+        let maxAtOnce = 0;
+        const done = new Set();
+        const end = Date.now() + 480000;
+        while (done.size < ids.length) {
+          if (Date.now() > end) throw new Error('timed out');
+          let now = 0;
+          for (const id of ids) { const x = (await fa.get(`/api/jobs/${id}`)).data; if (x.state === 'rendering') now++; if (['completed', 'failed', 'cancelled'].includes(x.state)) { done.add(id); eq(x.state, 'completed', `job ${id}: ${x.error?.message}`); } }
+          maxAtOnce = Math.max(maxAtOnce, now);
+          await sleep(150);
+        }
+        assert(maxAtOnce <= expected, `at most ${expected} at once (saw ${maxAtOnce})`);
+        if (expected > 1) assert(maxAtOnce > 1, `several at the same time (saw ${maxAtOnce})`);
+        return `${ids.length} videos, up to ${maxAtOnce} at a time (plan: ${expected})`;
       });
     });
 

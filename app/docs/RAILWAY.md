@@ -31,7 +31,7 @@ Both need a persistent volume and a password. Start with **A**; move to **B** la
    | `STUDIO_PASSWORD` | a long passphrase (at least 8 characters) |
    | `TRUST_PROXY` | `1` |
    | `COOKIE_SECURE` | `1` |
-   | `RENDER_CONCURRENCY` | `1` |
+   | `RENDER_CONCURRENCY` | `auto` |
    | `RENDER_MODE` | `auto` (optional: render on your own computer, see [`AGENT.md`](AGENT.md)) |
 
    Do **not** set `PORT`. You do **not** need `PUBLIC_URL`: the app reads Railway's `RAILWAY_PUBLIC_DOMAIN` automatically. (If you ever use a custom address, set `PUBLIC_URL=https://that-address` yourself.)

@@ -43,7 +43,7 @@ export async function installer({ test, notDone }) {
   fs.writeFileSync(memFile, '8000');
   const ENV = { ...process.env, AGENT_ONLY_PLUGGED_IN: '0', AGENT_TEST_FREE_MB_FILE: memFile };
   const install = (code, extra = []) => spawnSync(EXE, ['/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', `/DIR=${target}`, '/MERGETASKS=!startup', ...(code ? [`/CODE=${code}`] : []), ...extra], { encoding: 'utf8', env: ENV });
-  const online = async (name) => (await web.get('/api/render-status')).data.agents.some((a) => a.name === name && a.online);
+  const online = async (name) => (await owner.get('/api/render-status')).data.agents.some((a) => a.name === name && a.online);
   const sh = (await web.upload('/api/assets', path.join(SAMPLES, 'short.mp4'), { kind: 'video', name: 'short.mp4', dedupe: 'true', license: 'generated' })).data.meta;
   const mkJob = async () => { const c = await owner.post('/api/jobs', { templateId: 'T02', sourceAssetId: sh.id, inputs: { number: '001', hookHtml: '', challengeHtml: 'Rendered by the installed helper' }, params: { ctaDuration: 1 } }); const r = await owner.post(`/api/jobs/${c.data.id}/render`); assert(r.ok, 'queue'); return c.data.id; };
   try {

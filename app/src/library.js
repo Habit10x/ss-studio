@@ -37,12 +37,16 @@ export async function requireAsset(id, kinds) {
   return a;
 }
 
-export async function listAssets({ kind, q } = {}) {
+import { canSee, cleanPerson } from './people.js';
+
+/** `forPerson` hides other people's source videos (fonts, music, images and the like are shared); omit it for internal use. */
+export async function listAssets({ kind, q, forPerson } = {}) {
   const out = [];
   for (const id of await listDirs(DIRS.assets)) {
     const m = await readJson(path.join(DIRS.assets, id, 'meta.json'), null).catch(() => null);
     if (!m) continue;
     if (kind && m.kind !== kind) continue;
+    if (forPerson !== undefined && m.kind === 'video' && !canSee(m.owner, forPerson)) continue;
     if (q) {
       const hay = `${m.name} ${m.family || ''} ${(m.tags || []).join(' ')} ${m.license || ''}`.toLowerCase();
       if (!q.toLowerCase().split(/\s+/).every((w) => hay.includes(w))) continue;
@@ -137,6 +141,7 @@ export async function createAsset(tmpFile, o) {
     ext, mime: mimeFor(`x${ext}`), size: st.size, file: `content${ext}`,
     license: String(o.license || '').slice(0, 300), sourceUrl: String(o.sourceUrl || '').slice(0, 500), attribution: String(o.attribution || '').slice(0, 300), allowedUse: String(o.allowedUse || '').slice(0, 300),
     createdAt: new Date().toISOString(), builtin: !!o.builtin, preview: {},
+    ...(kind === 'video' ? { owner: cleanPerson(o.owner) } : {}),
   };
   if (!o.builtin && (kind === 'music' || kind === 'sfx' || kind === 'font' || kind === 'image') && !meta.license) {
     throw new ApiError(400, 'LICENSE_REQUIRED', 'Enter the licence (and source URL if any) for this asset so its allowed use is recorded', { field: 'license' });
@@ -144,7 +149,8 @@ export async function createAsset(tmpFile, o) {
   meta.sha256 = await sha256File(tmpFile);
 
   if (o.dedupe) {
-    for (const a of await listAssets({ kind })) if (a.sha256 === meta.sha256 && !a.builtin) { await fs.rm(tmpFile, { force: true }); return { meta: a, reused: true }; }
+    // a source video is only reused for its own owner (or when nobody owns it), never handed to someone else
+    for (const a of await listAssets({ kind, forPerson: cleanPerson(o.owner) })) if (a.sha256 === meta.sha256 && !a.builtin) { await fs.rm(tmpFile, { force: true }); return { meta: a, reused: true }; }
   }
 
   if (kind === 'image' && ext === '.svg') {

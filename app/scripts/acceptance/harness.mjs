@@ -19,7 +19,7 @@ export async function startServer({ port = 3100, compPort = 3101, dir, env = {} 
   const out = fs.openSync(log, 'a');
   const child = spawn(process.execPath, [path.join(APP, 'src', 'server.js')], {
     cwd: APP, stdio: ['ignore', out, out], windowsHide: true,
-    env: { ...process.env, PORT: String(port), COMPOSITION_PORT: String(compPort), STUDIO_DATA_DIR: dataDir, STUDIO_OUTPUT_DIR: outDir, ...env },
+    env: { ...process.env, PORT: String(port), COMPOSITION_PORT: String(compPort), STUDIO_DATA_DIR: dataDir, STUDIO_OUTPUT_DIR: outDir, RENDER_CONCURRENCY: '1', ...env },
   });
   const base = `http://127.0.0.1:${port}`;
   const started = Date.now();

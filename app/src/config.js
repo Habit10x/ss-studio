@@ -1,6 +1,7 @@
 // Central configuration: paths, ports, limits. Everything can be overridden by env vars.
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { LEVELS, plan as planMachine } from '../agent/governor.mjs';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dir = (...p) => path.join(ROOT, ...p);
@@ -63,6 +64,15 @@ export const SINGLE_PORT = process.env.SINGLE_PORT === '1';
 // operator code either way (see README), so this is an accepted trade-off that must be switched on explicitly.
 export const CHROMIUM_NO_SANDBOX = process.env.CHROMIUM_NO_SANDBOX === '1';
 
+// How many videos this server renders at once. RENDER_CONCURRENCY=auto (the default) sizes it to the machine: the share of CPU
+// threads and memory given by RENDER_PERFORMANCE (gentle 25%, balanced 50%, fast 75%, maximum 100%; default fast), one drawing
+// page per video, never more than 8. A number fixes it exactly. In auto mode a new video also waits while memory is tight.
+const concurrencyEnv = String(process.env.RENDER_CONCURRENCY ?? 'auto').trim().toLowerCase();
+export const RENDER_AUTO = concurrencyEnv === 'auto' || concurrencyEnv === '';
+const perfLevel = LEVELS[String(process.env.RENDER_PERFORMANCE || '').toLowerCase()] ? String(process.env.RENDER_PERFORMANCE).toLowerCase() : 'fast';
+export const RENDER_PLAN = planMachine({ performance: perfLevel, pages: 1 });
+const renderConcurrency = RENDER_AUTO ? RENDER_PLAN.slots : Math.max(1, Math.floor(Number(concurrencyEnv)) || 1);
+
 export const LIMITS = {
   maxVideoBytes: Number(process.env.MAX_VIDEO_BYTES || 2 * 1024 ** 3),
   maxAudioBytes: 200 * 1024 ** 2,
@@ -73,7 +83,7 @@ export const LIMITS = {
   maxTotalSeconds: Number(process.env.MAX_TOTAL_SECONDS || 240),
   maxDimension: 8192,
   maxBatchRows: 500,
-  renderConcurrency: Math.max(1, Number(process.env.RENDER_CONCURRENCY || 1)),
+  renderConcurrency,
   remoteImport: (process.env.REMOTE_IMPORT || 'on') !== 'off',
   remoteImportTimeoutMs: 20000,
   remoteImportMaxRedirects: 5,

@@ -34,16 +34,35 @@ export function plan(settings = {}, snap = snapshot()) {
   const share = LEVELS[level];
   const threadBudget = Math.max(1, Math.floor(snap.threads * share));
   const memBudget = Math.max(0, Math.floor((snap.totalMb - reserveMb(snap)) * share));
-  let pages = Number.isInteger(settings.pages) && settings.pages > 0 ? Math.min(settings.pages, 8) : Math.min(MAX_PAGES, threadBudget);
-  let slots = Number.isInteger(settings.slots) && settings.slots > 0 ? Math.min(settings.slots, 8) : Math.max(1, Math.floor(threadBudget / pages));
-  // shrink until it fits the memory budget: fewer videos first, then fewer pages
-  while ((slots > 1 || pages > 1) && slots * videoCostMb(pages) > memBudget) {
-    if (slots > 1) slots--; else pages--;
+  const pagesFixed = Number.isInteger(settings.pages) && settings.pages > 0;
+  let pages = pagesFixed ? Math.min(settings.pages, 8) : Math.min(MAX_PAGES, threadBudget);
+  const slotsAuto = !(Number.isInteger(settings.slots) && settings.slots > 0);
+  let slots;
+  if (slotsAuto) {
+    // Several videos at once come first (that is what a batch needs): one video per thread of the budget, as many as memory
+    // allows with one page each. `pages` is only the most pages a LONE video may draw with; admit() shares the threads out
+    // per video when the next one is claimed.
+    slots = Math.min(8, threadBudget);
+    while (slots > 1 && slots * videoCostMb(1) > memBudget) slots--;
+    while (pages > 1 && videoCostMb(pages) > memBudget) pages--;
+  } else {
+    slots = Math.min(settings.slots, 8);
+    // shrink until it fits the memory budget: fewer videos first, then fewer pages
+    while ((slots > 1 || pages > 1) && slots * videoCostMb(pages) > memBudget) {
+      if (slots > 1) slots--; else pages--;
+    }
   }
-  // x264 threads: what is left of the CPU budget after the drawing pages, per video
+  // x264 threads for one video when all slots are busy; admit() gives a video more while fewer are running
   const encoderThreads = Math.max(1, Math.floor(threadBudget / slots));
-  return { level, threadBudget, memBudget, pages, slots, encoderThreads };
+  return { level, threadBudget, memBudget, pages, pagesFixed, slots, encoderThreads };
 }
+
+/** Pages and x264 threads a video starting now may use: the thread budget shared between it and the videos already running. */
+export const shareFor = (p, runningCount) => {
+  const fair = Math.max(1, Math.floor(p.threadBudget / (runningCount + 1)));
+  // a page count chosen on purpose (setting or speed test) is used as given; only the automatic maximum is shared out
+  return { pages: p.pagesFixed ? p.pages : Math.max(1, Math.min(p.pages, fair)), encoderThreads: fair };
+};
 
 /**
  * May the agent take one more video right now? `running` lists the videos it is rendering ([{ pages }]).
@@ -58,7 +77,8 @@ export function admit({ p, running, snap = snapshot(), diskGb = Infinity, onBatt
   // room = what can still be used: judged by what is free now (can lag behind a video that is starting) and by what running videos are expected to use; the stricter wins
   const room = Math.min(snap.freeMb - reserveMb(snap), snap.totalMb - reserveMb(snap) - committed);
   // when memory is tight, draw with fewer pages rather than refuse the video
-  for (let pages = p.pages; pages >= 1; pages--) if (room >= videoCostMb(pages)) return { ok: true, pages };
+  const share = shareFor(p, running.length);
+  for (let pages = share.pages; pages >= 1; pages--) if (room >= videoCostMb(pages)) return { ok: true, pages, encoderThreads: share.encoderThreads };
   return { ok: false, reason: `not enough free memory (${Math.max(0, room)} MB available, ${videoCostMb(1)} MB needed)` };
 }
 

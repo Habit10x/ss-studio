@@ -15,16 +15,8 @@ const file = () => path.join(DIRS.data, 'agents.json');
 const sha = (s) => crypto.createHash('sha256').update(s).digest();
 const seen = new Map(); // agentId -> { at, info, owner }  (in memory: which agents are online right now)
 
-/** Names are compared without regard to case or surrounding spaces ("Anna" = " anna "). */
-export const ownerKey = (s) => String(s ?? '').trim().toLowerCase();
-export const sameOwner = (a, b) => ownerKey(a) === ownerKey(b);
-
-/** A person's name from a request header: decoded, control characters and angle brackets removed, one line, 40 characters. */
-export function cleanPerson(raw) {
-  let s = String(raw ?? '');
-  try { s = decodeURIComponent(s); } catch { /* keep as is */ }
-  return s.replace(/[\u0000-\u001f\u007f<>]/g, '').replace(/\s+/g, ' ').trim().slice(0, 40);
-}
+import { ownerKey, sameOwner, cleanPerson, canSee } from './people.js';
+export { ownerKey, sameOwner, cleanPerson, canSee };
 
 const clean = (a) => ({ id: a.id, name: a.name, createdAt: a.createdAt, owner: a.owner || '' });
 const EMPTY = { agents: [], pending: [] };
@@ -70,14 +62,16 @@ export async function redeemPairing(secret) {
   return out;
 }
 
-export async function listAgents() {
+/** The computers (and waiting connection codes) `forPerson` may see: their own, plus any nobody owns. Without a person: all (internal use). */
+export async function listAgents(forPerson) {
   const d = await readJson(file(), EMPTY);
   const now = Date.now();
   const waiting = (d.pending || []).filter((x) => Date.parse(x.expiresAt) > now).map((x) => ({ id: x.id, name: x.name, owner: x.owner || '', createdAt: x.createdAt, pending: true, expiresAt: x.expiresAt, online: false, lastSeen: null, info: null }));
-  return [...d.agents.map((a) => {
+  const all = [...d.agents.map((a) => {
     const s = seen.get(a.id);
     return { ...clean(a), online: !!s && now - s.at < RENDER.onlineSeconds * 1000, lastSeen: s ? new Date(s.at).toISOString() : null, info: s?.info || null };
   }), ...waiting];
+  return forPerson === undefined ? all : all.filter((a) => canSee(a.owner, forPerson));
 }
 
 /**

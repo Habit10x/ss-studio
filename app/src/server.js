@@ -152,7 +152,7 @@ export function createApp() {
 
   app.get('/api/library', async (req, res) => {
     const read = (f) => readJson(path.join(DIRS.seed, f), {});
-    const [manifest, recipes, assets] = await Promise.all([read('library_manifest.json'), read('recipes.json'), listAssets()]);
+    const [manifest, recipes, assets] = await Promise.all([read('library_manifest.json'), read('recipes.json'), listAssets({ forPerson: personOf(req) })]);
     ok(res, { catalogues: manifest.catalogues || [], note: manifest.note, recipes, assets: assets.filter((a) => a.kind !== 'video' || !a.tags?.includes('batch')) });
   });
 
@@ -228,8 +228,12 @@ export function createApp() {
   app.get('/install/agent.tgz', async (req, res) => res.set({ 'Content-Type': 'application/gzip', 'Cache-Control': 'no-store' }).sendFile(await agentTarball()));
 
   // ---- managing render computers from the Studio (these need the normal login)
-  app.get('/api/render-status', async (req, res) => ok(res, { mode: RENDER.mode, agentsOnline: agents.onlineCount(), person: personOf(req), mine: agents.onlineCount(personOf(req)), agents: await agents.listAgents(), queue: jobs.queueStats(), installerUrl: RENDER.installerUrl, pairDays: RENDER.pairDays }));
-  app.get('/api/agents', async (req, res) => ok(res, await agents.listAgents()));
+  app.get('/api/render-status', async (req, res) => {
+    const who = personOf(req);
+    const visible = await agents.listAgents(who); // yours, plus any nobody owns: other people's computers are not shown
+    ok(res, { mode: RENDER.mode, agentsOnline: visible.filter((a) => a.online).length, person: who, mine: agents.onlineCount(who), agents: visible, queue: jobs.queueStats(who), installerUrl: RENDER.installerUrl, pairDays: RENDER.pairDays });
+  });
+  app.get('/api/agents', async (req, res) => ok(res, await agents.listAgents(personOf(req))));
   app.post('/api/agents', async (req, res) => {
     const b = dataFrom(req);
     const who = personOf(req);
@@ -261,7 +265,9 @@ export function createApp() {
   });
 
   // ---- assets
-  app.get('/api/assets', async (req, res) => ok(res, await listAssets({ kind: req.query.kind ? String(req.query.kind) : undefined, q: req.query.q ? String(req.query.q) : undefined })));
+  // a source video belongs to whoever uploaded it; fonts, music, images and the like are the shared library
+  const assertAssetVisible = (req, a) => { if (a.kind === 'video' && !agents.canSee(a.owner, personOf(req))) throw new ApiError(404, 'ASSET_NOT_FOUND', `Asset "${a.id}" does not exist`); return a; };
+  app.get('/api/assets', async (req, res) => ok(res, await listAssets({ forPerson: personOf(req), kind: req.query.kind ? String(req.query.kind) : undefined, q: req.query.q ? String(req.query.q) : undefined })));
   app.post('/api/assets', async (req, res) => {
     const { fields, file } = await readMultipart(req);
     if (!file) throw new ApiError(400, 'NO_FILE', 'Choose a file to upload', { field: 'file' });
@@ -269,7 +275,7 @@ export function createApp() {
       const r = await createAsset(file.path, {
         originalName: file.filename, kind: fields.kind, name: fields.name, tags: String(fields.tags || '').split(',').map((s) => s.trim()).filter(Boolean),
         license: fields.license, sourceUrl: fields.sourceUrl, attribution: fields.attribution, allowedUse: fields.allowedUse, licenseText: fields.licenseText,
-        family: fields.family, weight: fields.weight, style: fields.style, dedupe: fields.dedupe === 'true',
+        family: fields.family, weight: fields.weight, style: fields.style, dedupe: fields.dedupe === 'true', owner: personOf(req),
       });
       ok(res, r, r.reused ? 200 : 201);
     } catch (e) { await rmQuiet(file.path); throw e; }
@@ -287,9 +293,9 @@ export function createApp() {
       ok(res, r, r.reused ? 200 : 201);
     } catch (e) { await rmQuiet(tmp); throw e; }
   });
-  app.get('/api/assets/:id', async (req, res) => ok(res, await requireAsset(req.params.id)));
+  app.get('/api/assets/:id', async (req, res) => ok(res, assertAssetVisible(req, await requireAsset(req.params.id))));
   const sendAsset = async (req, res, proxy) => {
-    const a = await requireAsset(req.params.id);
+    const a = assertAssetVisible(req, await requireAsset(req.params.id));
     let file = assetFile(a);
     let mime = a.mime;
     if (proxy && a.preview?.proxy) { file = path.join(path.dirname(file), a.preview.proxy); mime = 'video/mp4'; }
@@ -301,16 +307,26 @@ export function createApp() {
   app.get('/api/assets/:id/proxy', (req, res) => sendAsset(req, res, true));
 
   // ---- previews
-  app.post('/api/preview', async (req, res) => ok(res, await jobs.createPreview(dataFrom(req))));
+  app.post('/api/preview', async (req, res) => { const b = dataFrom(req); if (b.sourceAssetId) assertAssetVisible(req, await requireAsset(String(b.sourceAssetId))); ok(res, await jobs.createPreview(b)); });
   app.post('/api/preview/frame', async (req, res) => {
-    const r = await jobs.createPreviewFrame(dataFrom(req));
+    const pb = dataFrom(req);
+    if (pb.sourceAssetId) assertAssetVisible(req, await requireAsset(String(pb.sourceAssetId)));
+    const r = await jobs.createPreviewFrame(pb);
     res.set({ 'Content-Type': 'image/png', 'Cache-Control': 'no-store', 'X-Studio-Warnings': encodeURIComponent(JSON.stringify(r.layoutWarnings.map((w) => w.message)).slice(0, 4000)), 'X-Studio-Frame': String(r.frame) });
     res.send(r.png);
   });
 
   // ---- jobs
-  app.post('/api/jobs', async (req, res) => { const j = await jobs.createJob({ ...dataFrom(req), owner: personOf(req) }); ok(res, j, 201); });
-  app.get('/api/jobs', async (req, res) => ok(res, await jobs.listJobs({ batchId: req.query.batchId ? String(req.query.batchId) : undefined, limit: Math.min(500, Number(req.query.limit) || 50) })));
+  const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  // someone else's job answers "not found", whatever the route (view, render, cancel, download ...)
+  app.use('/api/jobs/:id', async (req, res, next) => {
+    if (!UUID.test(req.params.id)) return next();
+    const owner = await jobs.jobOwner(req.params.id);
+    if (owner !== null && !agents.canSee(owner, personOf(req))) throw new ApiError(404, 'JOB_NOT_FOUND', `Job "${req.params.id}" does not exist`);
+    next();
+  });
+  app.post('/api/jobs', async (req, res) => { const b = dataFrom(req); if (b.sourceAssetId) assertAssetVisible(req, await requireAsset(String(b.sourceAssetId))); const j = await jobs.createJob({ ...b, owner: personOf(req) }); ok(res, j, 201); });
+  app.get('/api/jobs', async (req, res) => ok(res, await jobs.listJobs({ forPerson: personOf(req), batchId: req.query.batchId ? String(req.query.batchId) : undefined, limit: Math.min(500, Number(req.query.limit) || 50) })));
   app.get('/api/jobs/:id', async (req, res) => ok(res, await jobs.getJob(req.params.id)));
   app.put('/api/jobs/:id', async (req, res) => ok(res, await jobs.updateDraftJob(req.params.id, dataFrom(req))));
   app.post('/api/jobs/:id/render', async (req, res) => ok(res, await jobs.renderJob(req.params.id)));
@@ -334,8 +350,14 @@ export function createApp() {
       ok(res, await batch.validateBatch({ buffer: await fs.readFile(file.path), filename: file.filename, fallbackTemplateId: fields.fallbackTemplateId || undefined, mapping, presetJobId: fields.presetJobId || undefined, owner: personOf(req) }), 201);
     } finally { await rmQuiet(file.path); }
   });
-  app.post('/api/batches/render', async (req, res) => { const b = dataFrom(req); ok(res, await batch.renderBatch(String(b.batchId || ''), { rows: b.rows })); });
-  app.get('/api/batches', async (req, res) => ok(res, await batch.listBatches()));
+  app.post('/api/batches/render', async (req, res) => { const b = dataFrom(req); const bo = await batch.batchOwner(String(b.batchId || '')); if (bo !== null && !agents.canSee(bo, personOf(req))) throw new ApiError(404, 'BATCH_NOT_FOUND', 'That batch does not exist'); ok(res, await batch.renderBatch(String(b.batchId || ''), { rows: b.rows })); });
+  app.get('/api/batches', async (req, res) => ok(res, (await batch.listBatches()).filter((b) => agents.canSee(b.owner, personOf(req))).map(({ owner, ...rest }) => rest)));
+  app.use('/api/batches/:id', async (req, res, next) => {
+    if (!UUID.test(req.params.id)) return next(); // example.csv, validate, render
+    const owner = await batch.batchOwner(req.params.id);
+    if (owner !== null && !agents.canSee(owner, personOf(req))) throw new ApiError(404, 'BATCH_NOT_FOUND', `Batch "${req.params.id}" does not exist`);
+    next();
+  });
   app.get('/api/batches/:id', async (req, res) => {
     const b = await batch.getBatch(req.params.id);
     const outs = await batch.batchOutputs(req.params.id);

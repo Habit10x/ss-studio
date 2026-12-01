@@ -1,20 +1,30 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { plan, admit, pressure, reserveMb, parseOnBattery, videoCostMb, COST } from '../agent/governor.mjs';
+import { plan, admit, shareFor, pressure, reserveMb, parseOnBattery, videoCostMb, COST } from '../agent/governor.mjs';
 import { pick } from '../agent/tune.mjs';
 
 const laptop = { threads: 4, totalMb: 8000, freeMb: 4000 };
 const big = { threads: 16, totalMb: 32000, freeMb: 24000 };
 const tiny = { threads: 2, totalMb: 2048, freeMb: 900 };
 
-test('plan: balanced uses about half the machine', () => {
+test('plan: balanced uses about half the machine, as many videos at once as threads', () => {
   const p = plan({ performance: 'balanced' }, laptop);
   assert.equal(p.threadBudget, 2);
-  assert.equal(p.pages, 2);
-  assert.equal(p.slots, 1);
+  assert.equal(p.pages, 2, 'most pages a lone video may use');
+  assert.equal(p.slots, 2, 'one video per thread of the budget');
   const b = plan({ performance: 'balanced' }, big);
   assert.equal(b.pages, 4);
-  assert.equal(b.slots, 2);
+  assert.equal(b.slots, 8);
+  assert.equal(plan({ performance: 'maximum' }, laptop).slots, 4);
+});
+
+test('shareFor: a lone video gets the whole budget, a full machine gets one page each', () => {
+  const p = plan({ performance: 'maximum' }, laptop); // 4 threads, 4 slots, 4 pages
+  assert.deepEqual(shareFor(p, 0), { pages: 4, encoderThreads: 4 });
+  assert.deepEqual(shareFor(p, 1), { pages: 2, encoderThreads: 2 });
+  assert.deepEqual(shareFor(p, 3), { pages: 1, encoderThreads: 1 });
+  assert.equal(admit({ p, running: [], snap: laptop, settings: {} }).pages, 4);
+  assert.equal(admit({ p, running: [{ pages: 2 }, { pages: 1 }], snap: laptop, settings: {} }).pages, 1);
 });
 
 test('plan: levels scale and maximum uses everything', () => {
@@ -41,7 +51,7 @@ test('admit: refuses when slots are busy, on battery, low disk or low memory; ac
   const p = plan({ performance: 'balanced' }, laptop);
   const ok = { p, running: [], snap: laptop, diskGb: 50, onBattery: false, settings: { onlyWhenPluggedIn: true } };
   assert.equal(admit(ok).ok, true);
-  assert.match(admit({ ...ok, running: [{ pages: 2 }] }).reason, /slots/);
+  assert.match(admit({ ...ok, running: [{ pages: 1 }, { pages: 1 }] }).reason, /slots/);
   assert.match(admit({ ...ok, onBattery: true }).reason, /battery/);
   assert.equal(admit({ ...ok, onBattery: true, settings: { onlyWhenPluggedIn: false } }).ok, true);
   assert.match(admit({ ...ok, diskGb: 1.5 }).reason, /disk/);

@@ -26,3 +26,13 @@ test('sameOwner: case and surrounding spaces do not matter; different people dif
   assert.ok(!sameOwner('Anna', ''), 'a named computer never matches an unnamed video');
   assert.equal(ownerKey(' Ben '), 'ben');
 });
+
+import { canSee } from '../src/people.js';
+test('canSee: your own items and shared ones, never someone else\'s', () => {
+  assert.ok(canSee('Anna', 'Anna'));
+  assert.ok(canSee('Anna', ' anna '), 'case and spaces do not matter');
+  assert.ok(!canSee('Anna', 'Ben'));
+  assert.ok(!canSee('Anna', ''), 'someone with no name does not see a named person\'s items');
+  assert.ok(canSee('', 'Ben'), 'an item nobody owns is shared');
+  assert.ok(canSee(undefined, ''), 'shared');
+});

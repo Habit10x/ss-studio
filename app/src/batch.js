@@ -237,11 +237,17 @@ export async function getBatch(id) {
   return decorate(b);
 }
 
+/** Who owns a batch ('' for none), or null when there is no such batch. */
+export async function batchOwner(id) {
+  const b = await readJson(batchFile(id), null).catch(() => null);
+  return b ? (b.owner || '') : null;
+}
+
 export async function listBatches() {
   const out = [];
   for (const id of await listDirs(DIRS.batches)) {
     const b = await readJson(batchFile(id), null).catch(() => null);
-    if (b) { const d = await decorate(b); out.push({ id: d.id, createdAt: d.createdAt, filename: d.filename, state: d.state, summary: d.summary }); }
+    if (b) { const d = await decorate(b); out.push({ id: d.id, owner: b.owner || '', createdAt: d.createdAt, filename: d.filename, state: d.state, summary: d.summary }); }
   }
   return out.sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
 }

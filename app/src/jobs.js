@@ -1,12 +1,14 @@
 // Jobs: a job is an immutable code snapshot + inputs + resolved params + asset ids, plus state and logs.
 // Edits made for one job never touch the master template. States: draft -> queued -> rendering ->
-// completed | failed | cancelled. Rendering is done by a small worker pool (concurrency 1 by default).
+// completed | failed | cancelled. Rendering is done by a worker pool sized to the machine (RENDER_CONCURRENCY=auto, or a fixed number).
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { DIRS, LIMITS, RENDER } from './config.js';
+import { DIRS, LIMITS, RENDER, PERF, RENDER_AUTO, RENDER_PLAN } from './config.js';
+import { admit, MAX_PAGES } from '../agent/governor.mjs';
 import { ApiError, CancelledError } from './errors.js';
 import { assertId, safeJoin, readJson, writeJsonAtomic, listDirs, updateJson, uuid, exists, moveFileAtomic } from './store.js';
 import * as agents from './agents.js';
+import { canSee } from './people.js';
 import { verifyOutput } from './ffmpeg.js';
 import { runtime } from './runtime.js';
 import { assemble, assetHashes } from './compose.js';
@@ -125,11 +127,13 @@ export async function getJob(id) {
   return job;
 }
 
-export async function listJobs({ batchId, limit = 100 } = {}) {
+/** `forPerson` limits the list to that person's jobs (and any nobody owns); omit it for internal use. */
+export async function listJobs({ batchId, limit = 100, forPerson } = {}) {
   const out = [];
   for (const id of await listDirs(DIRS.jobs)) {
     const j = await getJob(id).catch(() => null);
     if (!j || (batchId && j.batchId !== batchId)) continue;
+    if (forPerson !== undefined && !canSee(j.owner, forPerson)) continue;
     out.push(j);
   }
   out.sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
@@ -151,14 +155,29 @@ const queue = (id, owner, front = false) => { ownerOfJob.set(id, owner || ''); i
 const serverMayRender = (owner) => RENDER.mode === 'server' || (RENDER.mode === 'auto' && !agents.hasOnlineFor(owner));
 const remote = new Map(); // jobId -> { agent, until, quality }: jobs currently leased to a render agent
 
+// In auto mode (RENDER_CONCURRENCY=auto) the machine's threads are shared between the videos in flight: a lone video draws with
+// several pages, a full queue gets one page each. A new video also waits while memory is tight (never when nothing is running,
+// so the queue always moves). RENDER_PAGES, when set, pins the page count instead.
+const runPages = new Map(); // id -> pages that video is drawing with
+const pagesPinned = process.env.RENDER_PAGES !== undefined;
 function pump() {
   while (running.size < LIMITS.renderConcurrency) {
     const at = waiting.findIndex((wid) => serverMayRender(ownerOfJob.get(wid)));
     if (at < 0) return;
+    let perf = {};
+    if (RENDER_AUTO) {
+      const backlog = Math.min(LIMITS.renderConcurrency, running.size + waiting.filter((wid) => serverMayRender(ownerOfJob.get(wid))).length);
+      const share = pagesPinned ? PERF.pages : Math.max(1, Math.min(MAX_PAGES, Math.floor(RENDER_PLAN.threadBudget / backlog)));
+      const verdict = admit({ p: { slots: LIMITS.renderConcurrency, pages: share }, running: [...runPages.values()].map((pages) => ({ pages })), settings: { onlyWhenPluggedIn: false } });
+      if (!verdict.ok && running.size > 0) return; // memory is tight: try again when a video finishes or on the next 3 s tick
+      const pages = verdict.ok ? verdict.pages : 1;
+      perf = { pages, ...(backlog > 1 ? { encoderThreads: Math.max(1, Math.floor(RENDER_PLAN.threadBudget / backlog)) } : {}) };
+    }
     const [id] = waiting.splice(at, 1);
     const ac = new AbortController();
     running.set(id, ac);
-    runJob(id, ac.signal).catch(() => {}).finally(() => { running.delete(id); pump(); });
+    runPages.set(id, perf.pages ?? 1);
+    runJob(id, ac.signal, perf).catch(() => {}).finally(() => { running.delete(id); runPages.delete(id); pump(); });
   }
 }
 
@@ -204,7 +223,7 @@ function outputNameFor(job) {
   return job.batchId ? `${job.batchId.slice(0, 8)}-r${job.row}-${base}.mp4` : `${base}.mp4`;
 }
 
-async function runJob(id, signal) {
+async function runJob(id, signal, perf = {}) {
   let job = await readJson(jobFile(id), null);
   if (!job || job.state === 'cancelled') return;
   const state = live.get(id) || { progress: null, logs: [] };
@@ -226,7 +245,7 @@ async function runJob(id, signal) {
     const outFile = quality === 'preview' ? path.join(jdir(id), 'preview.mp4') : path.join(DIRS.outputs, filename);
     const result = await renderVideo({
       template: asm.template, config: asm.config, inputs: asm.inputs, params: asm.params, source: asm.source, assets: asm.assets,
-      comp: runtime.comp, quality, outFile, workDir, signal, log, onProgress: (p) => { state.progress = p; },
+      comp: runtime.comp, quality, outFile, workDir, signal, log, onProgress: (p) => { state.progress = p; }, ...perf,
     });
     log('info', `Done in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
     clearInterval(timer);
@@ -278,7 +297,20 @@ export async function recoverJobs() {
   return ids.length;
 }
 
-export const queueStats = () => ({ waiting: waiting.length, running: running.size, remoteRunning: remote.size, concurrency: LIMITS.renderConcurrency, mode: RENDER.mode, agentsOnline: agents.onlineCount() });
+/** Who owns a job ('' for none), or null when there is no such job. Reads only the job file. */
+export async function jobOwner(id) {
+  const j = await readJson(jobFile(id), null);
+  return j ? (j.owner || '') : null;
+}
+
+/** Queue figures. With `forPerson` only that person's videos (and shared ones) are counted, so nobody sees the team's workload. */
+export const queueStats = (forPerson) => {
+  const mine = (id) => forPerson === undefined || canSee(ownerOfJob.get(id), forPerson);
+  return {
+    waiting: waiting.filter(mine).length, running: [...running.keys()].filter(mine).length, remoteRunning: [...remote.keys()].filter(mine).length,
+    concurrency: LIMITS.renderConcurrency, mode: RENDER.mode, agentsOnline: agents.onlineCount(forPerson === undefined ? undefined : forPerson),
+  };
+};
 
 // ---------------------------------------------------------------- render agents (other computers)
 const specAsset = (a) => ({ id: a.id, kind: a.kind, name: a.name, family: a.family, weight: a.weight, style: a.style, mime: a.mime, ext: a.ext, sha256: a.sha256, size: a.size });

@@ -81,8 +81,14 @@ For a team of, say, 5 to 10 people, each with their own laptop or PC (Windows or
 * **Who you are.** The first time someone opens the website it asks **"Who are you?"** and keeps the name in that browser (the header then shows **You: Anna**; click it to change). Every video and every CSV batch you create is tagged with that name, and so is every computer you connect: *Connect a computer* needs a name first.
 * **Routing.** A computer only takes videos tagged with its owner's name. Names match without regard to capitals or extra spaces ("Anna" = " anna "). Your computer is never offered a colleague's video and never downloads a colleague's source video; their computer is the only one that does. This is tested with two simulated people, each with a real computer (see `suite-people`).
 * **When your computer is off.** In `RENDER_MODE=auto` the **server renders your video itself** (slower, but never stuck) while you have no computer online, and your computer takes over again when it is back. In `RENDER_MODE=agent` the video waits for your computer instead.
-* **Seeing and removing computers.** The *Render computers* panel lists everyone's computers with a *Belongs to* column, and the header counts only **your** computers ("2 of yours online"). Only the owner can remove a computer or cancel its connection code.
-* **Videos made without a name** (for example by a script that calls the API directly) belong to nobody; only computers connected without a name, or the server, render them.
+* **Private to you.** Other people never see or use what is yours, and this is enforced by the server on every route, not only hidden in the page:
+  * your **computers** and connection codes (the *Render computers* panel and the "N of yours online" count show only yours; a teammate's computer does not appear at all);
+  * your **videos and their downloads**, and the **queue figures** ("2 waiting, 1 rendering" counts only your own work, not the team's workload);
+  * your uploaded **source videos** (they are not in anyone else's video list or library page, cannot be opened, downloaded, streamed or used for a video by anyone else, and uploading the same file as a colleague gives each of you your own copy);
+  * your **CSV batches**.
+  Asking for someone else's item by its address answers "not found". Fonts, music, sound effects, images and **templates are the shared library** and stay shared.
+* **Only the owner can remove a computer** or cancel its connection code.
+* **Shared items.** Anything with no owner (made before names existed, or by a script that calls the API directly without a name) is shared: everyone can see it, and only computers connected without a name, or the server, render it.
 
 **This is a trusted-team arrangement, not a security boundary.** There is one shared Studio password and no individual accounts, so anyone who knows the password could type another person's name and then see that person's videos, and could make videos that render on that person's computer. If you need protection against that, the next step is individual logins (a password per person); it is not built.
 

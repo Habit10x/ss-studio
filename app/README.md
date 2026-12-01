@@ -86,7 +86,7 @@ app/
 | `PORT` / `COMPOSITION_PORT` | 3000 / 3001 | admin UI + API / the separate origin that runs template code |
 | `FFMPEG_PATH` / `FFPROBE_PATH` | `ffmpeg` / `ffprobe` | binaries |
 | `STUDIO_DATA_DIR` / `STUDIO_OUTPUT_DIR` | `app/data` / `app/outputs` | storage (may be on another drive) |
-| `RENDER_CONCURRENCY` | 1 | simultaneous renders |
+| `RENDER_CONCURRENCY` | auto | simultaneous renders: `auto` sizes it to the machine (share of CPU threads and memory set by `RENDER_PERFORMANCE`: gentle, balanced, fast (default) or maximum; a new video also waits while memory is tight), or a fixed number |
 | `MAX_SOURCE_SECONDS` / `MAX_TOTAL_SECONDS` | 180 / 240 | duration caps |
 | `MAX_VIDEO_BYTES` | 2 GiB | upload / download cap |
 | `REMOTE_IMPORT` | `on` | `off` disables importing from URLs |
