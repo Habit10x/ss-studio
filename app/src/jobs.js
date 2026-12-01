@@ -77,6 +77,7 @@ async function buildJobRecord(id, body, prev = null) {
   if (!validation.ok && !body.draft) throw new ApiError(400, 'VALIDATION_FAILED', validation.errors.map((e) => e.message).join('; '), { details: validation.errors });
   return {
     id, state: 'draft', createdAt: prev?.createdAt || now(), updatedAt: now(), startedAt: null, finishedAt: null,
+    owner: body.owner ?? prev?.owner ?? '',
     batchId: body.batchId || prev?.batchId || null, row: body.row ?? prev?.row ?? null, attempt: body.attempt ?? prev?.attempt ?? 1,
     label: body.label ? String(body.label).slice(0, 80) : prev?.label || null,
     template: { id: body.templateId, version, name }, request,
@@ -105,10 +106,10 @@ export async function updateDraftJob(id, body) {
   return job;
 }
 
-export async function duplicateJob(id) {
+export async function duplicateJob(id, owner) {
   const cur = await getJob(id);
   if (cur.template.version === 0) throw new ApiError(409, 'DRAFT_SAMPLE', 'A draft sample cannot be duplicated. Render a new sample from the template editor.');
-  const body = { templateId: cur.template.id, version: cur.template.version, sourceAssetId: cur.request.sourceAssetId, inputs: cur.request.inputs, layers: cur.request.layers, overrides: cur.request.overrides, quality: cur.request.quality, draft: true, label: cur.label ? `${cur.label} copy` : null };
+  const body = { templateId: cur.template.id, version: cur.template.version, sourceAssetId: cur.request.sourceAssetId, inputs: cur.request.inputs, layers: cur.request.layers, overrides: cur.request.overrides, quality: cur.request.quality, draft: true, label: cur.label ? `${cur.label} copy` : null, owner: owner ?? cur.owner ?? '' };
   return createJob(body);
 }
 
@@ -142,12 +143,19 @@ const waiting = [];
 const running = new Map(); // id -> AbortController
 
 // Who may render right now: this server ('server'), nobody here ('agent'), or this server only while no agent is online ('auto').
-const localAllowed = () => RENDER.mode === 'server' || (RENDER.mode === 'auto' && agents.onlineCount() === 0);
+// Who a waiting video belongs to (by job id). Only that person's computers may claim it.
+const ownerOfJob = new Map();
+const queue = (id, owner, front = false) => { ownerOfJob.set(id, owner || ''); if (front) waiting.unshift(id); else waiting.push(id); };
+// May THIS server render a video of this person? In 'server' mode always; in 'auto' mode only while that person has no
+// computer online (their computer renders it when it is on, the server when it is off); in 'agent' mode never.
+const serverMayRender = (owner) => RENDER.mode === 'server' || (RENDER.mode === 'auto' && !agents.hasOnlineFor(owner));
 const remote = new Map(); // jobId -> { agent, until, quality }: jobs currently leased to a render agent
 
 function pump() {
-  while (localAllowed() && running.size < LIMITS.renderConcurrency && waiting.length) {
-    const id = waiting.shift();
+  while (running.size < LIMITS.renderConcurrency) {
+    const at = waiting.findIndex((wid) => serverMayRender(ownerOfJob.get(wid)));
+    if (at < 0) return;
+    const [id] = waiting.splice(at, 1);
     const ac = new AbortController();
     running.set(id, ac);
     runJob(id, ac.signal).catch(() => {}).finally(() => { running.delete(id); pump(); });
@@ -166,7 +174,7 @@ export async function renderJob(id) {
   }
   live.set(id, { progress: { phase: 'queued', frame: 0, total: 0 }, logs: [{ t: now(), level: 'info', msg: 'Queued' }] });
   await patchJob(id, (j) => { j.state = 'queued'; j.error = null; j.cancelRequested = false; j.finishedAt = null; j.output = null; j.resolved = { params: asm.params, sources: asm.sources, adjustments: asm.adjustments, inputs: asm.inputs }; j.validation = { ok: true, errors: [], warnings: asm.warnings }; });
-  waiting.push(id);
+  queue(id, job.owner);
   pump();
   return getJob(id);
 }
@@ -263,7 +271,7 @@ export async function recoverJobs() {
     if (j.cancelRequested) { await patchJob(j.id, (x) => { x.state = 'cancelled'; x.finishedAt = now(); }); continue; }
     live.set(j.id, { progress: { phase: 'queued', frame: 0, total: 0 }, logs: [{ t: now(), level: 'warn', msg: 'Recovered after a restart; rendering again from the start' }] });
     await patchJob(j.id, (x) => { x.state = 'queued'; });
-    waiting.push(j.id);
+    queue(j.id, j.owner);
   }
   await fs.rm(path.join(DIRS.data, 'tmp'), { recursive: true, force: true }).catch(() => {});
   pump();
@@ -280,8 +288,11 @@ const logTo = (st, level, msg) => { st.logs.push({ t: now(), level, msg: String(
 export async function claimJob(agent) {
   agents.touch(agent.id);
   if (RENDER.mode === 'server') return null; // in server mode agents are ignored
-  while (waiting.length) {
-    const id = waiting.shift();
+  for (;;) {
+    // only this computer's owner's videos: a colleague's source video is never sent to it
+    const at = waiting.findIndex((wid) => agents.sameOwner(ownerOfJob.get(wid), agent.owner));
+    if (at < 0) return null;
+    const [id] = waiting.splice(at, 1);
     const job = await readJson(jobFile(id), null);
     if (!job || job.state !== 'queued') { live.delete(id); continue; }
     let asm;

@@ -91,6 +91,7 @@ app/
 | `MAX_VIDEO_BYTES` | 2 GiB | upload / download cap |
 | `REMOTE_IMPORT` | `on` | `off` disables importing from URLs |
 | `STUDIO_PASSWORD` | unset | turns on the login (min. 8 characters); **required** whenever `BIND_HOST` is not loopback |
+| `RENDER_MODE` (per person) | `server` | with `auto` or `agent`, each person's videos render only on that person's own connected computers; see "A team" in [`docs/AGENT.md`](docs/AGENT.md) |
 | `RENDER_MODE` | `server` | `server`: the website renders; `auto`: a connected render computer renders while one is online, else the server; `agent`: only connected computers render. See [`docs/AGENT.md`](docs/AGENT.md) |
 | `RENDER_PAGES` / `RENDER_BATCH_FRAMES` / `RENDER_ENCODER` / `RENDER_ENCODER_THREADS` | 1 / 8 / `cpu` / auto | browser pages drawing one video at once (frames are identical to one page) / consecutive frames a page takes at a time / `cpu`, `auto` (GPU when a test encode works) or `gpu` / x264 thread limit. The render agent sets these itself from its performance level, see [`docs/AGENT.md`](docs/AGENT.md) |
 | `AGENT_LEASE_SECONDS` / `AGENT_ONLINE_SECONDS` / `MAX_OUTPUT_BYTES` | 90 / 30 / 4 GiB | seconds of silence before a computer's video goes back in the queue / seconds since last contact that count as online / largest video an agent may upload |

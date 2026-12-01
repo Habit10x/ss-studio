@@ -9,8 +9,16 @@ export class ApiError extends Error {
   }
 }
 
+// Who is using this browser: a name typed once, kept here, and sent with every request so the server can tag the videos
+// this person makes and render them only on this person's own computers. (A trusted-team label, not a login.)
+export const hasChosenPerson = () => { try { return localStorage.getItem('ss_person') !== null; } catch { return true; } };
+export const getPerson = () => { try { return localStorage.getItem('ss_person') || ''; } catch { return ''; } };
+export const setPerson = (name) => { try { localStorage.setItem('ss_person', String(name || '').replace(/\s+/g, ' ').trim().slice(0, 40)); } catch { /* storage blocked */ } };
+
 async function request(method, path, { body, form } = {}) {
   const init = { method, headers: {} };
+  const who = getPerson();
+  if (who) init.headers['x-studio-person'] = encodeURIComponent(who);
   if (form) init.body = form;
   else if (body !== undefined) { init.headers['content-type'] = 'application/json'; init.body = JSON.stringify(body); }
   let res;

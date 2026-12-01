@@ -33,7 +33,7 @@ export async function installer({ test, notDone }) {
   const target = path.join(root, 'SpeakSharp Render');
   const S = await startServer({ dir: path.join(root, 'S'), port: 3196, compPort: 3197, env: { RENDER_MODE: 'agent', AGENT_LEASE_SECONDS: '15', AGENT_ONLINE_SECONDS: '12' } });
   const web = new Api(S.base);
-  const newCode = async (name) => { const c = (await web.post('/api/agents', { name, pairing: true })).data; return encodeCode({ url: S.base, secret: c.secret, name: c.name, id: c.id }); };
+  const newCode = async (name) => { const c = (await web.post('/api/agents', { name, pairing: true }, { headers: { 'x-studio-person': 'Installer test' } })).data; return encodeCode({ url: S.base, secret: c.secret, name: c.name, id: c.id }); };
   // the helper inherits this environment: ample memory, and render even when this laptop is on battery
   const memFile = path.join(root, 'free-mb.txt');
   fs.writeFileSync(memFile, '8000');

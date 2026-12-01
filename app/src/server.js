@@ -156,13 +156,15 @@ export function createApp() {
     ok(res, { catalogues: manifest.catalogues || [], note: manifest.note, recipes, assets: assets.filter((a) => a.kind !== 'video' || !a.tags?.includes('batch')) });
   });
 
+  const personOf = (req) => agents.cleanPerson(req.headers['x-studio-person']);
+
   // ---- render agents: other computers that render queued jobs. These endpoints use a bearer token, not the login cookie.
   const agentAuth = async (req, res, next) => {
     const m = /^Bearer\s+(\S+)$/.exec(req.headers.authorization || '');
     const a = m ? await agents.authenticate(m[1]) : null;
     if (!a) return res.status(401).json({ ok: false, error: { code: 'BAD_AGENT_TOKEN', message: 'Missing, wrong or revoked agent token' } });
     req.agent = a;
-    agents.touch(a.id);
+    agents.touch(a.id, undefined, a.owner);
     next();
   };
   const short = (v, n = 80) => String(v ?? '').slice(0, n);
@@ -226,10 +228,18 @@ export function createApp() {
   app.get('/install/agent.tgz', async (req, res) => res.set({ 'Content-Type': 'application/gzip', 'Cache-Control': 'no-store' }).sendFile(await agentTarball()));
 
   // ---- managing render computers from the Studio (these need the normal login)
-  app.get('/api/render-status', async (req, res) => ok(res, { mode: RENDER.mode, agentsOnline: agents.onlineCount(), agents: await agents.listAgents(), queue: jobs.queueStats(), installerUrl: RENDER.installerUrl, pairDays: RENDER.pairDays }));
+  app.get('/api/render-status', async (req, res) => ok(res, { mode: RENDER.mode, agentsOnline: agents.onlineCount(), person: personOf(req), mine: agents.onlineCount(personOf(req)), agents: await agents.listAgents(), queue: jobs.queueStats(), installerUrl: RENDER.installerUrl, pairDays: RENDER.pairDays }));
   app.get('/api/agents', async (req, res) => ok(res, await agents.listAgents()));
-  app.post('/api/agents', async (req, res) => { const b = dataFrom(req); ok(res, b.pairing ? await agents.createPairing(b.name) : await agents.createAgent(b.name), 201); });
-  app.delete('/api/agents/:id', async (req, res) => { await agents.revokeAgent(req.params.id); ok(res, { revoked: true }); });
+  app.post('/api/agents', async (req, res) => {
+    const b = dataFrom(req);
+    const who = personOf(req);
+    if (b.pairing) {
+      if (!who) throw new ApiError(400, 'PERSON_REQUIRED', 'Enter your name first, so this computer renders only your videos', { field: 'person' });
+      return ok(res, await agents.createPairing(b.name, who), 201);
+    }
+    ok(res, await agents.createAgent(b.name, who), 201);
+  });
+  app.delete('/api/agents/:id', async (req, res) => { await agents.revokeAgent(req.params.id, personOf(req)); ok(res, { revoked: true }); });
 
   // ---- templates
   app.get('/api/templates', async (req, res) => ok(res, await templates.listTemplates()));
@@ -299,13 +309,13 @@ export function createApp() {
   });
 
   // ---- jobs
-  app.post('/api/jobs', async (req, res) => { const j = await jobs.createJob(dataFrom(req)); ok(res, j, 201); });
+  app.post('/api/jobs', async (req, res) => { const j = await jobs.createJob({ ...dataFrom(req), owner: personOf(req) }); ok(res, j, 201); });
   app.get('/api/jobs', async (req, res) => ok(res, await jobs.listJobs({ batchId: req.query.batchId ? String(req.query.batchId) : undefined, limit: Math.min(500, Number(req.query.limit) || 50) })));
   app.get('/api/jobs/:id', async (req, res) => ok(res, await jobs.getJob(req.params.id)));
   app.put('/api/jobs/:id', async (req, res) => ok(res, await jobs.updateDraftJob(req.params.id, dataFrom(req))));
   app.post('/api/jobs/:id/render', async (req, res) => ok(res, await jobs.renderJob(req.params.id)));
   app.post('/api/jobs/:id/cancel', async (req, res) => ok(res, await jobs.cancelJob(req.params.id)));
-  app.post('/api/jobs/:id/duplicate', async (req, res) => ok(res, await jobs.duplicateJob(req.params.id), 201));
+  app.post('/api/jobs/:id/duplicate', async (req, res) => ok(res, await jobs.duplicateJob(req.params.id, personOf(req)), 201));
   app.get('/api/jobs/:id/output', async (req, res) => {
     const { file, name } = await jobs.jobOutput(req.params.id);
     res.set({ 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
@@ -321,7 +331,7 @@ export function createApp() {
     try {
       let mapping = {};
       if (fields.mapping) { try { mapping = JSON.parse(fields.mapping); } catch { throw new ApiError(400, 'INVALID_JSON', 'mapping must be JSON', { field: 'mapping' }); } }
-      ok(res, await batch.validateBatch({ buffer: await fs.readFile(file.path), filename: file.filename, fallbackTemplateId: fields.fallbackTemplateId || undefined, mapping, presetJobId: fields.presetJobId || undefined }), 201);
+      ok(res, await batch.validateBatch({ buffer: await fs.readFile(file.path), filename: file.filename, fallbackTemplateId: fields.fallbackTemplateId || undefined, mapping, presetJobId: fields.presetJobId || undefined, owner: personOf(req) }), 201);
     } finally { await rmQuiet(file.path); }
   });
   app.post('/api/batches/render', async (req, res) => { const b = dataFrom(req); ok(res, await batch.renderBatch(String(b.batchId || ''), { rows: b.rows })); });

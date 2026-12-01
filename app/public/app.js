@@ -1,6 +1,7 @@
 // App shell: two primary workspaces (Template Studio, Video Studio) and the Shared Library drawer.
 import { $, h, toast } from './ui.js';
-import { get } from './api.js';
+import { get, getPerson } from './api.js';
+import { ensurePerson } from './person.js';
 import { createLibrary } from './library.js';
 import { createTemplateStudio } from './template-studio.js';
 import { createVideoStudio } from './video-studio.js';
@@ -28,7 +29,7 @@ $('#libBtn').addEventListener('click', () => library.open());
 const renderers = createRenderers();
 $('#rendBtn').addEventListener('click', () => renderers.open());
 // header shows how many computers are rendering for you
-const refreshRend = () => get('/api/render-status').then((s) => { $('#rendBtn').textContent = s.mode === 'server' ? 'Render computers' : `Render computers (${s.agentsOnline} online)`; }).catch(() => {});
+const refreshRend = () => get('/api/render-status').then((s) => { $('#rendBtn').textContent = s.mode === 'server' ? 'Render computers' : `Render computers (${s.mine} of yours online)`; }).catch(() => {});
 refreshRend();
 setInterval(refreshRend, 10000);
 addEventListener('keydown', (e) => { if (e.key === 'Escape') library.close(); });
@@ -44,5 +45,8 @@ get('/api/health').then((h2) => {
   $('#health').textContent = `engine ${h2.engineVersion} · ${h2.dependencies.playwright ? 'Chromium' : ''} · ${h2.ffmpeg.replace('ffmpeg version ', 'ffmpeg ').split(' ').slice(0, 2).join(' ')} · ${['127.0.0.1', 'localhost'].includes(location.hostname) ? 'local only' : 'hosted'}`;
 }).catch(() => { $('#health').textContent = 'server not reachable'; });
 
-show(location.hash === '#video' ? 'video' : 'template').catch((e) => toast(e.message, 'error'));
+// who is using this browser decides which computers render this person's videos
+const showWho = () => { const b = $('#whoBtn'); b.textContent = `You: ${getPerson() || '(no name)'}`; b.classList.remove('hidden'); };
+$('#whoBtn').addEventListener('click', async () => { await ensurePerson({ force: true }); showWho(); refreshRend(); toast('Name changed. Videos you create from now on belong to it.', 'success'); });
+ensurePerson().then(() => { showWho(); refreshRend(); return show(location.hash === '#video' ? 'video' : 'template'); }).catch((e) => toast(e.message, 'error'));
 void h;

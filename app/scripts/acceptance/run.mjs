@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { APP, Api, startServer, makeRunner } from './harness.mjs';
 
-const suites = (process.argv.find((a) => a.startsWith('--suites='))?.slice(9) || 'core,media,batch,misc,auth,agent').split(',');
+const suites = (process.argv.find((a) => a.startsWith('--suites='))?.slice(9) || 'core,media,batch,misc,auth,agent,people').split(',');
 const { test, results, notDone } = makeRunner();
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-accept-'));
 console.log(`isolated data dir: ${root}`);

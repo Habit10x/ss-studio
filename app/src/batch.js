@@ -96,7 +96,7 @@ async function importSource(src, cache) {
 const colName = (field) => (field === 'number' ? 'challenge_number' : field === 'hookHtml' ? 'hook_html' : field === 'challengeHtml' ? 'challenge_html' : field === 'params.musicId' ? 'music_id' : field);
 
 /** Validates a spreadsheet and stores it as a batch (state: validated). */
-export async function validateBatch({ buffer, filename, fallbackTemplateId, mapping = {}, presetJobId }) {
+export async function validateBatch({ buffer, filename, fallbackTemplateId, mapping = {}, presetJobId, owner = '' }) {
   const { headers, rows } = parseSheet(buffer, filename);
   // column -> standard field
   const reverse = new Map(Object.entries(mapping).filter(([, h]) => h).map(([std, h]) => [String(h).trim(), std]));
@@ -203,7 +203,7 @@ export async function validateBatch({ buffer, filename, fallbackTemplateId, mapp
   if (!results.length) throw new ApiError(400, 'EMPTY_FILE', 'The spreadsheet has a header but no data rows', { field: 'file' });
 
   const batch = {
-    id: uuid(), createdAt: now(), updatedAt: now(), filename: path.basename(filename || 'batch.csv'), fallbackTemplateId: fallbackTemplateId || null,
+    id: uuid(), owner, createdAt: now(), updatedAt: now(), filename: path.basename(filename || 'batch.csv'), fallbackTemplateId: fallbackTemplateId || null,
     presetJobId: presetJobId || null, columns: headers.filter(Boolean), unknownColumns: unknown, mapping, rows: results, state: 'validated',
   };
   await writeJsonAtomic(batchFile(batch.id), batch);
@@ -255,7 +255,7 @@ async function startRow(batch, row, attempt) {
   }
   const job = await createJob({
     templateId: d.templateId, version: d.version, sourceAssetId: d.sourceAssetId, inputs: { number: d.number, hookHtml: d.hookHtml, challengeHtml: d.challengeHtml },
-    layers: [{ name: 'column', values: d.columnValues }, { name: 'override', values: d.overrideValues }], overrides, batchId: batch.id, row: row.row, attempt, label: `row ${row.row}`,
+    layers: [{ name: 'column', values: d.columnValues }, { name: 'override', values: d.overrideValues }], overrides, batchId: batch.id, row: row.row, attempt, label: `row ${row.row}`, owner: batch.owner || '',
   });
   await renderJob(job.id);
   return job.id;

@@ -12,10 +12,11 @@ import { decodeCode } from '../../public/connection-code.js';
 import { spawnSync } from 'node:child_process';
 
 const PW = 'agent suite password 1';
+const AS_SUITE = { headers: { 'x-studio-person': 'Suite' } }; // connection codes and their removal belong to a named person
 const INPUTS = { number: '001', hookHtml: '', challengeHtml: 'Rendered on another computer' };
 
 const AMPLE_MEMORY = path.join(os.tmpdir(), `ss-agent-suite-free-mb-${process.pid}.txt`);
-function startAgent({ url, token, name, cache, extraEnv = {} }) {
+export function startAgent({ url, token, name, cache, extraEnv = {} }) {
   fs.writeFileSync(AMPLE_MEMORY, '8000');
   const child = spawn(process.execPath, [path.join(APP, 'agent', 'agent.mjs'), '--url', url, '--token', token, '--name', name, '--cache', cache, '--poll-ms', '400'], { cwd: APP, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env, AGENT_ONLY_PLUGGED_IN: '0', AGENT_TEST_FREE_MB_FILE: AMPLE_MEMORY, ...extraEnv } });
   let out = '';
@@ -29,7 +30,7 @@ function startAgent({ url, token, name, cache, extraEnv = {} }) {
   };
   return { child, output: () => out, stop };
 }
-async function until(fn, { timeoutMs = 60000, everyMs = 300, what = 'condition' } = {}) {
+export async function until(fn, { timeoutMs = 60000, everyMs = 300, what = 'condition' } = {}) {
   const end = Date.now() + timeoutMs;
   for (;;) { const v = await fn(); if (v) return v; if (Date.now() > end) throw new Error(`timed out waiting for ${what}${until.context ? `
 --- agent output (end) ---
@@ -147,7 +148,7 @@ export async function agent({ test, notDone }) {
       const open = async (ua, platform) => {
         const ctx = await browser.newContext({ viewport: { width: 1400, height: 1000 }, userAgent: ua });
         await ctx.addCookies([{ name: 'ss_session', value: web.defaultHeaders.cookie.split('=')[1], url: S.base }]);
-        await ctx.addInitScript((p) => { Object.defineProperty(Navigator.prototype, 'platform', { get: () => p }); Object.defineProperty(Navigator.prototype, 'userAgentData', { get: () => undefined }); }, platform);
+        await ctx.addInitScript((p) => { Object.defineProperty(Navigator.prototype, 'platform', { get: () => p }); Object.defineProperty(Navigator.prototype, 'userAgentData', { get: () => undefined }); try { localStorage.setItem('ss_person', 'Tester'); } catch { /* sandboxed */ } }, platform);
         const hits = [];
         await ctx.route('http://installer.invalid/**', (r) => { hits.push(r.request().url()); r.fulfill({ status: 200, headers: { 'content-type': 'application/octet-stream', 'content-disposition': 'attachment; filename=SpeakSharp-Render-Setup.exe' }, body: 'x' }); });
         const page = await ctx.newPage();
@@ -156,7 +157,7 @@ export async function agent({ test, notDone }) {
         page.on('console', (m) => { if (m.type() === 'error' && !/401|installer\.invalid|Failed to load resource/.test(m.text())) problems.push(m.text()); });
         await page.goto(S.base);
         await page.waitForSelector('.ws:not(.hidden) #tplList .item', { timeout: 60000 });
-        await page.waitForFunction(() => /1 online/.test(document.getElementById('rendBtn').textContent), null, { timeout: 30000 });
+        await page.waitForFunction(() => /of yours online/.test(document.getElementById('rendBtn').textContent), null, { timeout: 30000 });
         await page.locator('#rendBtn').click();
         await page.waitForSelector('.modal table');
         return { page, hits, problems };
@@ -204,7 +205,7 @@ export async function agent({ test, notDone }) {
         assert(/Terminal/.test(await m.page.locator('.modal').innerText()), 'Terminal instructions are shown');
         assert(m.problems.length === 0, `console errors: ${m.problems.join(' | ')}`);
         const pm = (await web.get('/api/agents')).data.find((x) => x.name === 'Mac mini');
-        await web.del(`/api/agents/${pm.id}`);
+        await web.del(`/api/agents/${pm.id}`, { headers: { 'x-studio-person': 'Tester' } });
       } finally { await browser.close(); }
       return 'Windows: download + code; Mac: one line; cancel works';
     });
@@ -279,7 +280,7 @@ export async function agent({ test, notDone }) {
     try {
       const ctx = await browser.newContext({ viewport: { width: 1400, height: 1000 }, userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36' });
       await ctx.addCookies([{ name: 'ss_session', value: web.defaultHeaders.cookie.split('=')[1], url: S.base }]);
-      await ctx.addInitScript(() => { Object.defineProperty(Navigator.prototype, 'platform', { get: () => 'Win32' }); Object.defineProperty(Navigator.prototype, 'userAgentData', { get: () => undefined }); });
+      await ctx.addInitScript(() => { Object.defineProperty(Navigator.prototype, 'platform', { get: () => 'Win32' }); Object.defineProperty(Navigator.prototype, 'userAgentData', { get: () => undefined }); try { localStorage.setItem('ss_person', 'Tester'); } catch { /* sandboxed */ } });
       const hits = [];
       await ctx.route('http://installer.invalid/**', (r) => { hits.push(r.request().url()); r.fulfill({ status: 200, headers: { 'content-type': 'application/octet-stream', 'content-disposition': 'attachment; filename=SpeakSharp-Render-Setup.exe' }, body: 'x' }); });
       const page = await ctx.newPage();
@@ -294,7 +295,7 @@ export async function agent({ test, notDone }) {
       await page.waitForSelector('.modal .tabs', { timeout: 15000 });
       await until(() => hits.length > 0, { timeoutMs: 8000, what: 'the installer download' });
       const mine = (await web.get('/api/agents')).data.find((a) => a.name === 'Typed PC');
-      await web.del(`/api/agents/${mine.id}`);
+      await web.del(`/api/agents/${mine.id}`, { headers: { 'x-studio-person': 'Tester' } });
       return 'name kept, Enter works, download started';
     } finally { await browser.close(); }
   });
@@ -302,7 +303,7 @@ export async function agent({ test, notDone }) {
   await test('PAIR', 'a connection code works once: wrong, reused, cancelled and expired codes are refused; the token is only returned to the one who redeems it', async () => {
     const pairUrl = `${S.base}/api/agent/pair`;
     const redeem = (secret) => fetch(pairUrl, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ secret }) });
-    const c1 = (await web.post('/api/agents', { name: 'Code PC', pairing: true })).data;
+    const c1 = (await web.post('/api/agents', { name: 'Code PC', pairing: true }, AS_SUITE)).data;
     assert(c1.secret && !c1.token, 'creating a connection returns a code secret, never a token');
     const list = JSON.stringify((await web.get('/api/agents')).data);
     assert(!list.includes(c1.secret) && /waiting|pending/.test(list), 'the secret is not listed; the computer is listed as waiting');
@@ -316,10 +317,10 @@ export async function agent({ test, notDone }) {
     eq((await redeem(c1.secret)).status, 400, 'the same code cannot be used twice');
     eq((await redeem('A'.repeat(32))).status, 400, 'a wrong secret is refused');
     eq((await redeem('short')).status, 400, 'a malformed secret is refused');
-    const c2 = (await web.post('/api/agents', { name: 'Cancelled PC', pairing: true })).data;
-    await web.del(`/api/agents/${c2.id}`);
+    const c2 = (await web.post('/api/agents', { name: 'Cancelled PC', pairing: true }, AS_SUITE)).data;
+    await web.del(`/api/agents/${c2.id}`, AS_SUITE);
     eq((await redeem(c2.secret)).status, 400, 'a cancelled code is refused');
-    const c3 = (await web.post('/api/agents', { name: 'Expired PC', pairing: true })).data;
+    const c3 = (await web.post('/api/agents', { name: 'Expired PC', pairing: true }, AS_SUITE)).data;
     const file = path.join(S.dataDir, 'agents.json');
     const j = JSON.parse(fs.readFileSync(file, 'utf8'));
     j.pending.find((p) => p.id === c3.id).expiresAt = new Date(Date.now() - 1000).toISOString();
@@ -332,7 +333,7 @@ export async function agent({ test, notDone }) {
   await test('PAIR', 'the installed helper: setup turns a code into config.json, the helper then connects with only that file, renders a video, and --disconnect removes it from the Studio', async () => {
     const dir = fs.mkdtempSync(path.join(root, 'helper-'));
     const cfg = path.join(dir, 'config.json');
-    const c = (await web.post('/api/agents', { name: 'Installed PC', pairing: true })).data;
+    const c = (await web.post('/api/agents', { name: 'Installed PC', pairing: true }, AS_SUITE)).data;
     const code = (await import('../../public/connection-code.js')).encodeCode({ url: S.base, secret: c.secret, name: c.name, id: c.id });
     const setup = (args) => spawnSync(process.execPath, [path.join(APP, 'agent', 'setup.mjs'), ...args, '--config', cfg], { encoding: 'utf8' });
     const bad = setup(['--code', 'ssc1.not-a-code']);
@@ -348,7 +349,9 @@ export async function agent({ test, notDone }) {
     let out = ''; child.stdout.on('data', (d) => { out += d; }); child.stderr.on('data', (d) => { out += d; });
     try {
       await until(async () => (await web.get('/api/render-status')).data.agents.some((a) => a.name === 'Installed PC' && a.online), { timeoutMs: 90000, what: 'the installed helper to come online' });
-      const id = await mkJob(web, shortAsset);
+      // the helper was connected under the name "Suite", so it renders Suite's videos (a computer never takes someone else's or an unnamed video)
+      const suiteApi = new Api(S.base, { ...web.defaultHeaders, 'x-studio-person': 'Suite' });
+      const id = await mkJob(suiteApi, shortAsset);
       const job = await until(async () => { const x = (await web.get(`/api/jobs/${id}`)).data; return ['completed', 'failed', 'cancelled'].includes(x.state) ? x : null; }, { timeoutMs: 180000, everyMs: 250, what: 'the installed helper to render' });
       eq(job.state, 'completed', `rendered (${job.error?.message})`);
       eq(job.output.agent, 'Installed PC', 'rendered by the installed helper');

@@ -65,6 +65,8 @@ export function createRenderers() {
     let st;
     try { st = await get('/api/render-status'); } catch (e) { toast(errMsg(e), 'error'); return; }
     installerUrl = st.installerUrl || '';
+    // a computer renders only its owner's videos, and only its owner can remove it
+    const yours = (a) => !a.owner || a.owner.trim().toLowerCase() === String(st.person || '').trim().toLowerCase();
     const close = () => { clearInterval(timer); stopPolling(); clear(host); };
     const nameIn = h('input', { placeholder: 'A name for this computer, e.g. Office PC', maxlength: 60, value: nameDraft, onInput: (e) => { nameDraft = e.target.value; }, onKeydown: (e) => { if (e.key === 'Enter') create.click(); } });
     const create = h('button', { class: 'primary', text: 'Create connection', onClick: async () => {
@@ -84,13 +86,14 @@ export function createRenderers() {
       h('div', { class: 'note' }, h('b', { text: `Mode: ${st.mode}. ` }), MODE_TEXT[st.mode]),
       h('div', { class: 'muted', text: `Queue: ${st.queue.waiting} waiting, ${st.queue.running + st.queue.remoteRunning} rendering.` }),
       h('h2', { text: 'Connected computers' }),
-      st.agents.length ? h('table', {}, h('thead', {}, h('tr', {}, ['', 'Name', 'Details', 'Last seen', ''].map((c) => h('th', { text: c })))),
+      st.agents.length ? h('table', {}, h('thead', {}, h('tr', {}, ['', 'Name', 'Belongs to', 'Details', 'Last seen', ''].map((c) => h('th', { text: c })))),
         h('tbody', {}, st.agents.map((a) => h('tr', {},
           h('td', {}, h('span', { class: `dot ${a.online ? 'on' : ''}`, title: a.pending ? 'waiting for setup' : a.online ? 'online' : 'offline' })),
           h('td', { text: a.name }),
+          h('td', { class: yours(a) ? '' : 'muted', text: a.owner ? (yours(a) ? `${a.owner} (you)` : a.owner) : 'nobody (shared)' }),
           h('td', { class: 'muted', text: a.pending ? `waiting for setup (the code works once and expires in ${days(a.expiresAt)})` : a.info ? `${a.info.cpus} threads, ${a.info.memGb} GB, ${a.info.os}${a.info.gpu ? `, GPU encoder: ${a.info.gpu}` : ''}${a.info.perf ? ` | ${a.info.perf}` : ''}${a.info.busy ? ` | rendering ${a.info.busy}` : ''}` : '-' }),
           h('td', { text: a.pending ? 'not connected yet' : a.online ? 'online now' : when(a.lastSeen) }),
-          h('td', {}, h('button', { class: 'small danger', text: a.pending ? 'Cancel' : 'Revoke', onClick: async () => { if (confirm(a.pending ? `Cancel the connection code for "${a.name}"?` : `Revoke "${a.name}"? It will stop receiving videos.`)) { try { await del(`/api/agents/${a.id}`); draw(); } catch (e) { toast(errMsg(e), 'error'); } } } })))))) : h('p', { class: 'muted', text: 'No computer has been connected yet.' }),
+          h('td', {}, !yours(a) ? h('span', { class: 'muted', text: "not yours" }) : h('button', { class: 'small danger', text: a.pending ? 'Cancel' : 'Revoke', onClick: async () => { if (confirm(a.pending ? `Cancel the connection code for "${a.name}"?` : `Revoke "${a.name}"? It will stop receiving videos.`)) { try { await del(`/api/agents/${a.id}`); draw(); } catch (e) { toast(errMsg(e), 'error'); } } } })))))) : h('p', { class: 'muted', text: 'No computer has been connected yet.' }),
       h('h2', { text: 'Connect a computer' }),
       created ? h('div', {},
         h('div', { class: 'tabs' }, [['windows', 'Windows'], ['mac', 'Mac'], ['other', 'Other']].map(([k, label]) => h('button', { class: tab === k ? 'active' : '', text: label, onClick: () => { tab = k; draw(); } }))),
@@ -98,7 +101,7 @@ export function createRenderers() {
         steps(),
         h('p', { class: 'muted', text: `"${created.name}" is created. This code works once and for ${st.pairDays || 7} days; after the computer connects, the connection lasts until you uninstall it or revoke it here.` }),
         h('div', { class: 'toolbar' }, h('span'), h('button', { text: 'Done', onClick: () => { created = null; stopPolling(); draw(); } })))
-        : h('div', {}, h('div', { class: 'row' }, nameIn, h('span', { class: 'fixed' }, create)),
+        : h('div', {}, h('p', { class: 'muted', text: `This computer will render only the videos made by "${st.person || '?'}" (you). If you are not ${st.person || 'that person'}, close this and use "You: ..." at the top to change your name first.` }), h('div', { class: 'row' }, nameIn, h('span', { class: 'fixed' }, create)),
           h('div', { class: 'note', text: 'We detect your computer and show the right steps: Windows gets an installer (it downloads by itself), Mac gets one line to paste into Terminal. Only connect computers you trust: they receive your source videos and run your templates.' })))));
     if (created) watch(status);
   }

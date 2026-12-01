@@ -106,6 +106,7 @@ export async function auth({ test, notDone }) {
     await test('AUTH', 'in a real browser: redirected to the login page, wrong password rejected, login works, the cross-origin preview renders without cookies, logout returns to login', async () => {
       const browser = await chromium.launch();
       const page = await browser.newPage({ viewport: { width: 1400, height: 1000 } });
+      await page.addInitScript(() => { try { localStorage.setItem('ss_person', ''); } catch { /* sandboxed */ } });
       const problems = [];
       page.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning') problems.push(m.text()); });
       page.on('pageerror', (e) => problems.push(e.message));
@@ -192,6 +193,7 @@ export async function auth({ test, notDone }) {
         eq((await raw({ port: P, path: '/runner.html', headers: { host: 'studio.localhost:3160' } })).status, 302, 'the studio hostname does not serve the sandbox page');
         const browser = await chromium.launch();
         const page = await browser.newPage({ viewport: { width: 1400, height: 1000 } });
+      await page.addInitScript(() => { try { localStorage.setItem('ss_person', ''); } catch { /* sandboxed */ } });
         const problems = [];
         page.on('console', (m) => { if ((m.type() === 'error' || m.type() === 'warning') && !/401/.test(m.text())) problems.push(m.text()); });
         page.on('pageerror', (e) => problems.push(e.message));
@@ -234,6 +236,7 @@ export async function auth({ test, notDone }) {
         eq((await raw({ port: P, path: '/runner.html', headers: { host: 'attacker.example' } })).status, 403, 'unknown Host refused on sandbox paths too');
         const browser = await chromium.launch();
         const page = await browser.newPage({ viewport: { width: 1400, height: 1000 } });
+      await page.addInitScript(() => { try { localStorage.setItem('ss_person', ''); } catch { /* sandboxed */ } });
         const problems = [];
         page.on('console', (m) => { if ((m.type() === 'error' || m.type() === 'warning') && !/401|Blocked script execution|sandboxed|CORS policy|ERR_FAILED/i.test(m.text())) problems.push(m.text()); });
         page.on('pageerror', (e) => problems.push(e.message));

@@ -67,11 +67,23 @@ Now click **Generate** as usual. The job shows **on <computer name>** and render
 * **GPU:** used **only for the final encode** and **only when it is measurably faster**. At first start the helper tests every GPU encoder it finds (Intel Quick Sync, NVIDIA NVENC, AMD AMF, Apple VideoToolbox) with a real encode, runs the speed test, and uses the GPU only if it is at least 10 % faster and the picture scores at least 0.99 (SSIM) against the CPU encode. **On the Core i3 laptop the GPU was not faster end to end** (Quick Sync encodes faster alone, but drawing the frames is the limit), so the CPU encoder is used there. Drawing the frames is not done on the GPU: it is switched off on purpose so the picture does not depend on the graphics driver. If a GPU encode fails the video is silently redone on the CPU. Only Intel Quick Sync has been tested; NVENC, AMF and VideoToolbox are untested.
 * **Several videos at once** if the computer has room (see below); otherwise one at a time. Run helpers on several computers and each takes the next waiting video.
 * Because x264 output depends slightly on how many threads it used, a video rendered here and the same video rendered on the server can differ in a few bytes while every frame looks the same (the average difference between frames measured 0.0000). Text can also be anti-aliased slightly differently on Windows, macOS and Linux, so videos from different operating systems are **not guaranteed pixel-identical**.
-* **Anyone using the website** can queue videos; whichever connected computer is free takes the next one. The agent does not care who asked.
+* **Each person renders on their own computers** (see *A team: each person's own computers* below). A colleague's videos never go to your computer.
 * **Cancel** works: the agent stops within a couple of seconds and throws its partial work away.
 * **If the computer goes to sleep, loses its connection or crashes** mid-video, the server notices (no report for `AGENT_LEASE_SECONDS`), puts the video back in the queue, and the next free computer (or the server, in `auto` mode) renders it from the start.
 * **Cached downloads:** source videos and fonts are cached in `~/.speaksharp-agent/cache` (checked by checksum), so the second video from the same clip does not download it again.
 * **The server checks every uploaded video** (size 1080×1920, 30 fps, H.264/AAC, duration within one frame) before accepting it, and refuses anything else.
+
+## A team: each person's own computers
+
+For a team of, say, 5 to 10 people, each with their own laptop or PC (Windows or Mac), every person's videos render **only on that person's own computer**.
+
+* **Who you are.** The first time someone opens the website it asks **"Who are you?"** and keeps the name in that browser (the header then shows **You: Anna**; click it to change). Every video and every CSV batch you create is tagged with that name, and so is every computer you connect: *Connect a computer* needs a name first.
+* **Routing.** A computer only takes videos tagged with its owner's name. Names match without regard to capitals or extra spaces ("Anna" = " anna "). Your computer is never offered a colleague's video and never downloads a colleague's source video; their computer is the only one that does. This is tested with two simulated people, each with a real computer (see `suite-people`).
+* **When your computer is off.** In `RENDER_MODE=auto` the **server renders your video itself** (slower, but never stuck) while you have no computer online, and your computer takes over again when it is back. In `RENDER_MODE=agent` the video waits for your computer instead.
+* **Seeing and removing computers.** The *Render computers* panel lists everyone's computers with a *Belongs to* column, and the header counts only **your** computers ("2 of yours online"). Only the owner can remove a computer or cancel its connection code.
+* **Videos made without a name** (for example by a script that calls the API directly) belong to nobody; only computers connected without a name, or the server, render them.
+
+**This is a trusted-team arrangement, not a security boundary.** There is one shared Studio password and no individual accounts, so anyone who knows the password could type another person's name and then see that person's videos, and could make videos that render on that person's computer. If you need protection against that, the next step is individual logins (a password per person); it is not built.
 
 ## How much of the computer it uses
 
