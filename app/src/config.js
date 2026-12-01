@@ -117,6 +117,9 @@ export const PERF = {
   // universal = the browser draws and captures every frame; auto = also try the hybrid renderer (FFmpeg builds the steady
   // stretches from a few captured layers) for templates it can reproduce, verified against the browser's render
   engine: ['universal', 'auto', 'hybrid'].includes(String(process.env.RENDER_ENGINE || '').toLowerCase()) ? String(process.env.RENDER_ENGINE).toLowerCase() : 'auto',
+  // where the hybrid renderer's FFmpeg step runs: auto = on Rendi (cloud) when RENDI_API_KEY is set, otherwise here; rendi = same but warns
+  // when there is no key; local = always here. If Rendi fails for any reason the step runs here instead.
+  ffmpegBackend: ['auto', 'rendi', 'local'].includes(String(process.env.RENDER_FFMPEG || '').toLowerCase()) ? String(process.env.RENDER_FFMPEG).toLowerCase() : 'auto',
   // x264 speed/size trade-off for final videos: slower presets make smaller files at the same picture quality (CRF)
   preset: ['ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow'].includes(String(process.env.RENDER_X264_PRESET || '').toLowerCase()) ? String(process.env.RENDER_X264_PRESET).toLowerCase() : 'medium',
   // the hybrid renderer's encode is its bottleneck: 'fast' is 11% quicker than 'medium' with no measurable loss (whole-video SSIM 0.99721 vs 0.99725); RENDER_X264_PRESET overrides both

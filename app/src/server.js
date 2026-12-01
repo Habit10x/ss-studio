@@ -23,6 +23,7 @@ import * as jobs from './jobs.js';
 import * as batch from './batch.js';
 import { writeZip, planZipParts } from './zip.js';
 import { engineInfo } from './compose.js';
+import { serveLink, markHosting } from './rendi-files.js';
 
 const ok = (res, data, status = 200) => res.status(status).json({ ok: true, data });
 const dataFrom = (req) => (req.body && typeof req.body === 'object' ? req.body : {});
@@ -80,6 +81,9 @@ export function createApp() {
   // Liveness probe for Docker / Railway health checks. Registered before the Host check because platform probes send their
   // own Host header. Reveals nothing.
   app.get('/healthz', (req, res) => res.type('text').send('ok'));
+  // Secret one-run download links for the files a cloud encode needs (see rendi-files.js): the random token is the credential, so no login
+  app.get('/rendi-in/:token/:name', serveLink);
+  markHosting();
   // Readiness: 503 until first-run seeding (starter fonts, sample clip, starter templates) and job recovery are done.
   app.get('/readyz', (req, res) => res.status(runtime.ready ? 200 : 503).type('text').send(runtime.ready ? 'ready' : 'starting'));
 

@@ -8,6 +8,7 @@ import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { VIDEO, LIMITS, PERF, CHROMIUM_NO_SANDBOX, SINGLE_PORT } from './config.js';
 import { EMBEDDED_LOCAL_HOST } from './composition-server.js';
+import { rendiEnabled } from './rendi.js';
 import { RenderError, CancelledError } from './errors.js';
 import { moveFileAtomic, redactUrl } from './store.js';
 import { spoolFrames, spoolSelected, extractFrame, buildAudioPlan, startEncoder, verifyOutput, frameName, chooseEncoder, probeMedia } from './ffmpeg.js';
@@ -197,7 +198,21 @@ async function attemptHybrid({ page, contexts, info, totalFrames, total, frameCo
     if (choice.note) log('warn', choice.note);
     if (choice.encoder.gpu) log('info', `Encoding on the GPU (${choice.encoder.label})`);
     const drawnAt = performance.now();
-    await composeHybrid({ plan, files, changingDir: path.join(hdir, 'full'), source, outFile: tmpOut, total, totalFrames, audioPlan, video: choice.encoder, threads: o.encoderThreads ?? PERF.encoderThreads, signal, onProgress: (f) => onProgress({ phase: 'render', frame: Math.min(f, totalFrames), total: totalFrames }) });
+    const compose = (remote) => composeHybrid({ plan, files, changingDir: path.join(hdir, 'full'), source, outFile: tmpOut, total, totalFrames, audioPlan, video: choice.encoder, threads: o.encoderThreads ?? PERF.encoderThreads, signal, remote, onProgress: (f) => onProgress({ phase: 'render', frame: Math.min(f, totalFrames), total: totalFrames }) });
+    const useRendi = PERF.ffmpegBackend !== 'local' && rendiEnabled();
+    if (PERF.ffmpegBackend === 'rendi' && !rendiEnabled()) log('warn', 'RENDER_FFMPEG=rendi but RENDI_API_KEY is not set: encoding on this computer');
+    let remoteStats = null;
+    if (useRendi) {
+      try {
+        remoteStats = await compose(true);
+        log('info', `Encoded on Rendi (cloud): FFmpeg ran ${Number(remoteStats.runSeconds).toFixed(1)} s on ${remoteStats.vcpu} vCPU; upload ${(remoteStats.uploadMs / 1000).toFixed(1)} s (${(remoteStats.uploadedBytes / 1048576).toFixed(1)} MB), download ${(remoteStats.downloadMs / 1000).toFixed(1)} s`);
+      } catch (e) {
+        if (e instanceof CancelledError || signal?.aborted) throw e;
+        log('warn', `Rendi could not encode this video (${firstLine(e)}); encoding on this computer instead`);
+        await fs.rm(tmpOut, { force: true }).catch(() => {});
+      }
+    }
+    if (!remoteStats) await compose(false);
     const encodedAt = performance.now();
     onProgress({ phase: 'verify', frame: totalFrames, total: totalFrames });
     const v = await verifyHybrid({ page, cdp, outFile: tmpOut, samples, dir: path.join(hdir, 'verify'), signal });

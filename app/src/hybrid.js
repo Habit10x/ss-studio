@@ -13,6 +13,7 @@ import path from 'node:path';
 import { VIDEO, BIN, PERF } from './config.js';
 import { runProcess, normalizeFilter, spoolSelected, buildAudioPlan, encodeOutputArgs, CPU_ENCODER } from './ffmpeg.js';
 import { RenderError, CancelledError } from './errors.js';
+import { runOnRendi } from './rendi.js';
 
 export const HYBRID = { minRun: 10, minCoverage: 0.4, tolerance: 0.02, absoluteMin: 0.9, maxSamples: 8 };
 const FPS = VIDEO.fps;
@@ -115,8 +116,19 @@ export async function captureChangingFrames({ page, cdp, plan, dir, frameCount, 
 }
 
 /** One FFmpeg run: decode + normalise the source, build each steady stretch from its layers, join with the browser frames, encode with the audio. */
-export async function composeHybrid({ plan, files, changingDir, source, outFile, total, totalFrames, audioPlan, video = CPU_ENCODER, threads = 0, signal, onProgress }) {
+export async function composeHybrid({ plan, files, changingDir, source, outFile, total, totalFrames, audioPlan, video = CPU_ENCODER, threads = 0, signal, onProgress, remote = false }) {
   const inputs = [];
+  // for a remote run the browser's frames of each animated stretch go up as ONE lossless file instead of a numbered picture sequence
+  const packed = new Map();
+  if (remote) {
+    video = CPU_ENCODER; threads = 0;
+    for (const [c, d] of plan.changing) {
+      const mkv = path.join(path.dirname(changingDir), `changing-${c}.mkv`);
+      const r = await runProcess(BIN.ffmpeg, ['-v', 'error', '-nostdin', '-y', '-framerate', String(FPS), '-start_number', String(c), '-i', path.join(changingDir, '%06d.png'), '-frames:v', String(d - c), '-c:v', 'png', mkv], { signal });
+      if (r.code !== 0) throw new RenderError('ENCODE_FAILED', `Could not pack the browser frames for the cloud run: ${r.stderr.split('\n').filter(Boolean).pop() || 'unknown error'}`);
+      packed.set(c, mkv);
+    }
+  }
   let count = 0;
   const addInput = (args) => { inputs.push(...args); return count++; };
   const srcIdx = addInput(['-i', source.path]);
@@ -146,7 +158,9 @@ export async function composeHybrid({ plan, files, changingDir, source, outFile,
     labels.push(`[${out}]`);
     if (s.type === 'seq') {
       const n = s.b - s.a;
-      const i = addInput(['-itsoffset', String(s.a / FPS), '-framerate', String(FPS), '-start_number', String(s.a), '-i', path.join(changingDir, '%06d.png')]);
+      const i = remote
+        ? addInput(['-itsoffset', String(s.a / FPS), '-i', packed.get(s.a)])
+        : addInput(['-itsoffset', String(s.a / FPS), '-framerate', String(FPS), '-start_number', String(s.a), '-i', path.join(changingDir, '%06d.png')]);
       chains.push(`[${i}:v]trim=end_frame=${n},setpts=PTS-STARTPTS,${CONV},format=yuv420p,setsar=1[${out}]`);
       return;
     }
@@ -171,6 +185,7 @@ export async function composeHybrid({ plan, files, changingDir, source, outFile,
   const args = ['-hide_banner', '-loglevel', 'error', '-y', '-nostdin', '-progress', 'pipe:1', '-nostats', ...inputs, ...audio.inputArgs, '-filter_complex', `${chains.join(';')};${audio.filter}`,
     '-map', '[vout]', '-map', '[aout]', ...encodeOutputArgs({ outFile, totalFrames, total, video, threads, preset: PERF.hybridPreset ?? PERF.preset })];
   if (process.env.RENDER_HYBRID_DEBUG === '1') await fs.writeFile(path.join(path.dirname(changingDir), 'compose-args.json'), JSON.stringify(args));
+  if (remote) return composeOnRendi({ args, outFile, totalFrames, signal, onProgress });
   const r = await runProcess(BIN.ffmpeg, args, { signal, onStdout: (d) => { for (const m of d.toString().matchAll(/^frame=(\d+)/gm)) onProgress?.(Number(m[1])); } });
   if (r.code !== 0) throw new RenderError('ENCODE_FAILED', `FFmpeg failed in the fast renderer: ${r.stderr.split('\n').filter(Boolean).pop() || 'unknown error'}`);
 }
@@ -217,4 +232,43 @@ export async function verifyHybrid({ page, cdp, outFile, samples, dir, signal })
   const worstGap = results.reduce((m, r) => Math.max(m, r.floor - r.ssim), -1);
   const worst = results.reduce((m, r) => Math.min(m, r.ssim), 1);
   return { ok: results.length > 0 && results.length === hybrid.length && worstGap <= HYBRID.tolerance && worst >= HYBRID.absoluteMin, worst, worstGap, results };
+}
+
+const LOCAL_ONLY_FLAGS = new Set(['-hide_banner', '-y', '-nostdin', '-nostats']);
+const shellQuote = (a) => (/^[A-Za-z0-9_@%+=:,./{}-]+$/.test(a) ? a : `"${a.replace(/(["\\$`])/g, '\\$1')}"`);
+
+/** Turns the local FFmpeg arguments into a Rendi command ({{in_N}} for each input file, {{out_1}} for the result). */
+export function toRendiCommand(args, outFile) {
+  const inputs = {};
+  const byPath = new Map();
+  const out = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (LOCAL_ONLY_FLAGS.has(a)) continue;
+    if (a === '-loglevel' || a === '-progress') { i++; continue; }
+    if (a === '-i') {
+      const file = args[++i];
+      if (!byPath.has(file)) { const name = `in_${byPath.size + 1}`; byPath.set(file, name); inputs[name] = file; }
+      out.push('-i', `{{${byPath.get(file)}}}`);
+      continue;
+    }
+    out.push(a);
+  }
+  if (out.at(-1) !== outFile) throw new RenderError('ENCODE_FAILED', 'Internal error: the output file is not the last FFmpeg argument');
+  out[out.length - 1] = '{{out_1}}';
+  return { args: out, inputs, command: out.map(shellQuote).join(' ') };
+}
+
+async function composeOnRendi({ args, outFile, totalFrames, signal, onProgress }) {
+  const { args: remoteArgs, inputs, command } = toRendiCommand(args, outFile);
+  if (process.env.RENDI_DRY_RUN === '1') { // test hook: run the converted command here, to prove it makes the same video as the direct one
+    const back = remoteArgs.map((a) => a.replace(/\{\{(in_\d+|out_1)\}\}/g, (_, k) => (k === 'out_1' ? outFile : inputs[k])));
+    const r = await runProcess(BIN.ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y', '-nostdin', ...back], { signal });
+    if (r.code !== 0) throw new RenderError('ENCODE_FAILED', `Converted command failed: ${r.stderr.split('\n').filter(Boolean).pop()}`);
+    onProgress?.(totalFrames);
+    return { runSeconds: 0, vcpu: 0, uploadMs: 0, downloadMs: 0, uploadedBytes: 0, dryRun: true };
+  }
+  const r = await runOnRendi({ command, inputs, outFile, signal, onStatus: (st) => onProgress?.(st === 'processing' ? Math.floor(totalFrames / 2) : 0) });
+  onProgress?.(totalFrames);
+  return r;
 }
