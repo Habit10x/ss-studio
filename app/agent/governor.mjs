@@ -3,7 +3,7 @@
 import os from 'node:os';
 import fs from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 
 // Share of the machine each performance level may use (CPU threads and memory).
 export const LEVELS = { gentle: 0.25, balanced: 0.5, fast: 0.75, maximum: 1 };
@@ -17,7 +17,32 @@ const MB = 1048576;
 const hostLimit = (v) => (Number.isFinite(v) && v > 0 && v < 2 ** 50 ? v : Infinity); // 0 / huge numbers mean "no limit set"
 const usableThreads = () => Math.max(1, (typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length) || 1);
 const usableTotalBytes = () => Math.min(os.totalmem(), hostLimit(process.constrainedMemory?.()));
-const usableFreeBytes = () => Math.min(os.freemem(), hostLimit(process.availableMemory?.()), usableTotalBytes());
+/**
+ * Memory the computer could give a program, from the text of macOS `vm_stat`: free + inactive + speculative + purgeable pages.
+ * macOS keeps otherwise idle memory as cache (counted as "inactive"), so os.freemem() reports a healthy Mac as nearly full
+ * and the helper would never take a video. Returns bytes, or null when the text is not vm_stat output.
+ */
+export function parseVmStat(text) {
+  const t = String(text || '');
+  const size = /page size of (\d+) bytes/i.exec(t)?.[1];
+  if (!size) return null;
+  const pages = (label) => Number(new RegExp(String.raw`^${label}:\s+(\d+)`, 'im').exec(t)?.[1] ?? 0);
+  const free = pages('Pages free'); const inactive = pages('Pages inactive'); const speculative = pages('Pages speculative'); const purgeable = pages('Pages purgeable');
+  if (!free && !inactive) return null;
+  return (free + inactive + speculative + purgeable) * Number(size);
+}
+let macCache = { at: 0, bytes: null };
+const macAvailableBytes = () => {
+  if (process.platform !== 'darwin') return null;
+  if (Date.now() - macCache.at < 1500) return macCache.bytes;
+  let bytes = null;
+  try { bytes = parseVmStat(execFileSync('vm_stat', [], { encoding: 'utf8', timeout: 2000 })); } catch { /* fall back to os.freemem() */ }
+  macCache = { at: Date.now(), bytes };
+  return bytes;
+};
+const freeNow = () => macAvailableBytes() ?? os.freemem();
+// (on macOS process.availableMemory() has the same too-low reading as os.freemem(), so it is not consulted there)
+const usableFreeBytes = () => Math.min(freeNow(), process.platform === 'darwin' ? Infinity : hostLimit(process.availableMemory?.()), usableTotalBytes());
 
 export const snapshot = () => {
   let freeMb = Math.round(usableFreeBytes() / MB);

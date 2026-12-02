@@ -323,6 +323,19 @@ export function createVideoStudio({ library }) {
     }, 1000);
   }
 
+  // a queued video in 'agent' mode renders only on its owner's own computer: say clearly when that computer is not there
+  function queuedNote() {
+    const note = h('div', { class: 'note hidden' });
+    get('/api/render-status').then((st) => {
+      if (st.mode === 'server') return;
+      note.textContent = st.mine === 0
+        ? 'Waiting for your computer. Your videos render only on your own computer, and none of yours is online. Turn it on (the helper starts when you log in) or connect one under "Render computers". The video stays queued until then.'
+        : 'Waiting for your computer to pick this video up.';
+      note.classList.remove('hidden');
+    }).catch(() => {});
+    return note;
+  }
+
   function renderJobBox() {
     clear(jobBox);
     const j = V.job;
@@ -333,6 +346,7 @@ export function createVideoStudio({ library }) {
       h('div', {}, pill(j.state, stateClass(j.state)), j.request.quality === 'preview' ? pill('preview quality', 'gray') : null, (j.agent || j.output?.agent) ? pill(`on ${j.agent?.name || j.output.agent}`, 'info') : null, h('small', { class: 'muted', text: ` ${j.id.slice(0, 8)}${j.overriddenFiles?.length ? ` · code overrides: ${j.overriddenFiles.join(', ')}` : ''}` })),
       active || j.state === 'completed' ? h('div', { class: `progress${j.state === 'completed' ? ' done' : ''}` }, h('div', { style: { width: `${pct}%` } })) : null,
       active ? h('div', { class: 'row' }, h('small', { class: 'muted', text: p ? `${p.phase}${p.total ? ` · frame ${p.frame}/${p.total}` : ''}` : 'waiting...' }), h('button', { class: 'danger small fixed', text: 'Cancel', onClick: cancelJob })) : null,
+      j.state === 'queued' ? queuedNote() : null,
       j.state === 'failed' ? h('div', { class: 'note bad', text: `Failed: ${j.error?.message || 'unknown error'}` }) : null,
       j.state === 'cancelled' ? h('div', { class: 'note', text: 'Cancelled.' }) : null,
       problemList((j.validation?.warnings || []).map((w) => ({ message: w.message })), 'warn', 'Warnings'),

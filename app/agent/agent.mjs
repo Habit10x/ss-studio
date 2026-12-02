@@ -16,14 +16,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createCompositionServer } from '../src/composition-server.js';
 import { renderVideo, getBrowser, closeBrowser } from '../src/renderer.js';
 import { killAllChildren, detectGpuEncoder } from '../src/ffmpeg.js';
 import { BIN } from '../src/config.js';
+import { RESTART_FOR_UPDATE, planUpdate, stageUpdate } from './updater.mjs';
 import { LEVELS, plan, admit, pressure, snapshot, diskFreeGb, onBattery } from './governor.mjs';
 
-const VERSION = '1.3.0';
+const VERSION = '1.5.0';
 const argv = process.argv.slice(2);
 const arg = (n) => { const i = argv.indexOf(`--${n}`); return i >= 0 ? argv[i + 1] : undefined; };
 const flag = (n) => argv.includes(`--${n}`);
@@ -66,6 +67,14 @@ if (LOG_FILE) {
 }
 
 if (!LEVELS[settings.performance]) { console.error(`performance must be one of ${Object.keys(LEVELS).join(', ')}`); process.exit(2); }
+// "Can this computer render?": needs no connection (the Mac installer runs it before connecting)
+if (flag('selftest')) {
+  const { selftest } = await import('./selftest.mjs');
+  console.log(`SpeakSharp render helper ${VERSION}: checking that this computer can render`);
+  const r = await selftest({ log: (m) => console.log(m) });
+  console.log(r.ok ? 'This computer can render.' : 'This computer cannot render yet: fix the FAIL lines above.');
+  process.exit(r.ok ? 0 : 1);
+}
 if (!/^https?:\/\//.test(BASE) || !TOKEN) {
   console.error('usage: node agent/agent.mjs --url https://your-studio --token ssa_... [--name "My PC"]\n(or set STUDIO_URL and AGENT_TOKEN). Create the token in the Studio: "Render computers" -> "Connect a computer".');
   process.exit(2);
@@ -108,7 +117,7 @@ if (flag('disconnect')) {
 
 // a helper that is too old for the Studio stops instead of misbehaving
 const older = (a, b) => { const x = a.split('.').map(Number); const y = b.split('.').map(Number); for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0); return false; };
-const checkVersion = (d) => { if (d?.minAgentVersion && older(VERSION, d.minAgentVersion)) { console.error(`This helper (${VERSION}) is too old for this Studio (it needs ${d.minAgentVersion}). Install the newest SpeakSharp Render from the website.`); process.exit(3); } };
+const checkVersion = (d) => { maybeUpdate(d?.bundle); if (d?.minAgentVersion && older(VERSION, d.minAgentVersion)) { console.error(`This helper (${VERSION}) is too old for this Studio (it needs ${d.minAgentVersion}). Install the newest SpeakSharp Render from the website.`); process.exit(3); } };
 
 // ------------------------------------------------------------------ asset cache (assets are immutable, keyed by hash)
 const inflight = new Map(); // two videos needing the same asset share one download
@@ -228,9 +237,32 @@ const ff = (bin) => (spawnSync(bin, ['-version'], { encoding: 'utf8' }).stdout |
 const ffText = ff(BIN.ffmpeg); // looked up once, not on every heartbeat
 let gpuLabel = '';
 let note = ''; // shown on the website instead of the normal status while something special runs (the first speed test)
+// ---- keeping this helper current (see updater.mjs). Only when launched by the supervisor (launch.mjs), which swaps the new copy in.
+const SUPERVISED = process.env.AGENT_SUPERVISED === '1' && !!process.env.AGENT_ROOT;
+const AUTO_UPDATE = SUPERVISED && process.env.AGENT_AUTOUPDATE !== '0' && cfg.autoUpdate !== false;
+let updateState = SUPERVISED ? 'current' : 'manual'; // current | downloading | ready | blocked: ... | failed: ... | manual (not supervised)
+let updatePending = false;
+let updateTo = '';
+let updating = false;
+let updateRetryAt = 0;
+let selfTest = 'checking';
+const maybeUpdate = (bundle) => {
+  if (!AUTO_UPDATE || updating || updatePending || Date.now() < updateRetryAt) return;
+  const root = process.env.AGENT_ROOT;
+  const verdict = planUpdate({ root, bundle });
+  if (verdict.action === 'none') { updateState = 'current'; return; }
+  if (verdict.action !== 'update') { if (updateState !== `blocked: ${verdict.reason}`) { updateState = `blocked: ${verdict.reason}`; say(verdict.reason); } return; }
+  updating = true;
+  updateState = 'downloading';
+  stageUpdate({ root, base: BASE, bundle, log: say })
+    .then((m) => { updatePending = true; updateTo = m.version; updateState = 'ready'; say(`helper ${m.version} is ready; it will be installed when no video is rendering`); })
+    .catch((e) => { updateState = `failed: ${e.message}`.slice(0, 120); updateRetryAt = Date.now() + 30 * 60_000; say(`could not download the helper update (${e.message}); trying again in 30 minutes`); })
+    .finally(() => { updating = false; });
+};
+
 const info = () => ({
   os: `${os.platform()} ${os.release()}`, cpus: os.cpus().length, memGb: Math.round(os.totalmem() / 1024 ** 3), node: process.version, ffmpeg: ffText, agentVersion: VERSION,
-  gpu: gpuLabel, perf: note || `${settings.performance}: ${current.slots} video${current.slots > 1 ? 's' : ''} x ${current.pages} page${current.pages > 1 ? 's' : ''}`, busy: running.size,
+  gpu: gpuLabel, update: updateState, selfTest, perf: note || `${settings.performance}: ${current.slots} video${current.slots > 1 ? 's' : ''} x ${current.pages} page${current.pages > 1 ? 's' : ''}`, busy: running.size,
 });
 
 let stopping = false;
@@ -245,6 +277,8 @@ const i0 = info();
 if (!i0.ffmpeg) { console.error('FFmpeg was not found on this computer (install it, or set FFMPEG_PATH / FFPROBE_PATH).'); process.exit(1); }
 try { await (await getBrowser()).version(); } catch (e) { console.error(`Chromium is not available: ${e.message}`); process.exit(1); }
 await comp.listen();
+// can this computer really render? (reported to the website so an administrator sees a broken Mac without touching it)
+import('./selftest.mjs').then(({ selftest }) => selftest({ log: () => {}, keepBrowser: true })).then((r) => { selfTest = r.ok ? 'ok' : `failed: ${r.checks.filter((c) => !c.ok).map((c) => c.name).join(', ')}`.slice(0, 120); if (!r.ok) say(`self-test: ${selfTest}`); }).catch((e) => { selfTest = `failed: ${e.message}`.slice(0, 120); });
 const gpu = await detectGpuEncoder().catch(() => null);
 gpuLabel = gpu ? gpu.label : '';
 
@@ -282,6 +316,20 @@ say(`ready: ${i0.cpus} CPU threads, ${i0.memGb} GB RAM, ${i0.ffmpeg}${gpuLabel ?
 say(`using up to ${settings.performance} share of the computer: ${current.slots} video(s) at a time, ${current.pages} drawing page(s) each, ${encoderMode() === 'cpu' ? 'CPU' : 'GPU'} encoder${settings.onlyWhenPluggedIn ? ', only when plugged in' : ''}`);
 
 
+// A Mac that falls asleep in the middle of a video drops the job. While a video is rendering, hold "no idle sleep" with the system's
+// own caffeinate tool (it also ends by itself if this helper dies); release it when the helper is idle so the Mac can sleep normally.
+let awake = null;
+setInterval(() => {
+  if (process.platform !== 'darwin') return;
+  if (running.size && !awake) {
+    try {
+      awake = spawn('caffeinate', ['-i', '-m', '-w', String(process.pid)], { stdio: 'ignore' });
+      awake.on('exit', () => { awake = null; });
+      awake.on('error', () => { awake = null; });
+    } catch { awake = null; }
+  } else if (!running.size && awake) { awake.kill(); awake = null; }
+}, 4000).unref();
+
 // memory watchdog: stop taking videos when memory is low; when it is critical, hand the newest video back
 setInterval(() => {
   const p = pressure(snapshot());
@@ -295,7 +343,7 @@ while (!stopping) {
     if (!announced) { say('connected to the Studio; waiting for videos to render'); announced = true; }
     backoff = POLL_MS;
     current = effectivePlan();
-    while (!stopping && mem === 'ok') {
+    while (!stopping && mem === 'ok' && !updatePending) {
       const verdict = admit({ p: current, running: [...running.values()], snap: snapshot(), diskGb: await diskFreeGb(), onBattery: settings.onlyWhenPluggedIn ? await onBattery() : false, settings });
       if (!verdict.ok) { if (verdict.reason !== waitingFor && running.size < current.slots) { waitingFor = verdict.reason; say(`not taking a new video: ${verdict.reason}`); } break; }
       waitingFor = '';
@@ -305,6 +353,11 @@ while (!stopping) {
       running.set(job.jobId, entry);
       lastBeat = 0;
       handle(job, comp, entry).catch((e) => say(`unexpected error: ${e.message}`)).finally(() => { running.delete(job.jobId); lastBeat = 0; });
+    }
+    if (updatePending && !running.size) {
+      say(`installing helper ${updateTo}: restarting`);
+      stopping = true; killAllChildren(); await closeBrowser().catch(() => {}); await comp.close().catch(() => {});
+      process.exit(RESTART_FOR_UPDATE);
     }
     await sleep(POLL_MS);
   } catch (e) {

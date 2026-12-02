@@ -70,6 +70,11 @@ chmod +x "$FFMPEG" "$FFPROBE" 2>/dev/null || true
 say "Downloading the browser used to draw the frames (about 100 MB)"
 PLAYWRIGHT_BROWSERS_PATH="$APP/browsers" "$NODE" "$APP/app/node_modules/playwright-core/cli.js" install chromium-headless-shell
 
+say "Checking that this Mac can render"
+if ! PLAYWRIGHT_BROWSERS_PATH="$APP/browsers" FFMPEG_PATH="$FFMPEG" FFPROBE_PATH="$FFPROBE" "$NODE" "$APP/app/agent/agent.mjs" --selftest; then
+  die "This Mac cannot render yet (see the FAIL lines above). Nothing was connected and your connection code was not used. Send those lines to your administrator."
+fi
+
 say "Connecting this Mac to your Studio"
 ( umask 077; printf '%s' "$CODE" > "$APP/pairing.txt" )
 if ! "$NODE" "$APP/app/agent/setup.mjs" --code-file "$APP/pairing.txt" --config "$APP/config.json"; then
@@ -101,7 +106,8 @@ cat > "$PLIST" <<EOF
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><dict><key>Crashed</key><true/></dict>
   <key>ThrottleInterval</key><integer>30</integer>
-  <key>ProcessType</key><string>Background</string>
+  <!-- Standard, not Background: Background work is limited to the slow efficiency cores on Apple Silicon. Nice 5 keeps the Mac responsive. -->
+  <key>ProcessType</key><string>Standard</string>
   <key>Nice</key><integer>5</integer>
   <key>StandardOutPath</key><string>$LOGS/helper.out.log</string>
   <key>StandardErrorPath</key><string>$LOGS/helper.err.log</string>

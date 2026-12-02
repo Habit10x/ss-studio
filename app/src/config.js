@@ -50,7 +50,14 @@ export const PUBLIC = {
   trustProxy: process.env.TRUST_PROXY === '1',
 };
 
+// Employee accounts (a username and password each): on when an administrator is named (STUDIO_ADMIN_USER) or STUDIO_AUTH=users.
+// Then every video belongs to its employee's username, and by default it renders ONLY on that employee's own computer.
+export const ACCOUNTS = !!process.env.STUDIO_ADMIN_USER || process.env.STUDIO_AUTH === 'users';
 export const AUTH = {
+  accounts: ACCOUNTS,
+  adminUser: process.env.STUDIO_ADMIN_USER || '',
+  adminPassword: process.env.STUDIO_ADMIN_PASSWORD || '',
+  resetAdminPassword: process.env.STUDIO_ADMIN_RESET === '1', // sets the administrator's password again at start-up (to get back in)
   password: process.env.STUDIO_PASSWORD || '',
   sessionHours: Math.max(1, Number(process.env.STUDIO_SESSION_HOURS || 12)),
   secureCookie: process.env.COOKIE_SECURE === '1' || PUBLIC.admin?.protocol === 'https:',
@@ -91,7 +98,7 @@ export const LIMITS = {
 
 // Who renders: 'server' (this process, the default), 'agent' (only render agents on other computers, the server never
 // renders), or 'auto' (an agent when one is online, otherwise this server). See docs/AGENT.md.
-const mode = String(process.env.RENDER_MODE || 'server').toLowerCase();
+const mode = String(process.env.RENDER_MODE || (ACCOUNTS ? 'agent' : 'server')).toLowerCase(); // with employee accounts the default is 'agent': each video waits for its owner's computer
 if (!['server', 'agent', 'auto'].includes(mode)) throw new Error(`RENDER_MODE must be server, agent or auto (got "${mode}")`);
 export const RENDER = {
   mode,

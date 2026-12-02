@@ -28,7 +28,7 @@ Both need a persistent volume and a password. Start with **A**; move to **B** la
    | Variable | Value |
    |---|---|
    | `SINGLE_ORIGIN` | `1` |
-   | `STUDIO_PASSWORD` | a long passphrase (at least 8 characters) |
+   | `STUDIO_ADMIN_USER` and `STUDIO_ADMIN_PASSWORD` | the first administrator; employees get their own username and password from the Team screen. Use a long password and change it after the first login (name button, Change your password). (The older single `STUDIO_PASSWORD` still works instead.) |
    | `TRUST_PROXY` | `1` |
    | `COOKIE_SECURE` | `1` |
    | `RENDER_CONCURRENCY` | `auto` |

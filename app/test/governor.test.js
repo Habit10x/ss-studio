@@ -117,3 +117,14 @@ test('snapshot: never reports more than the machine (or container) really has', 
   assert.ok(s.totalMb > 0 && s.totalMb <= Math.round(os.totalmem() / 1048576));
   assert.ok(s.freeMb >= 0 && s.freeMb <= s.totalMb);
 });
+
+// macOS reports idle memory as "inactive" pages (cache); counting only "free" makes a healthy Mac look full, so the helper would never take a video
+test('vm_stat: available memory counts free, inactive, speculative and purgeable pages, with the page size of the machine', async () => {
+  const { parseVmStat } = await import('../agent/governor.mjs');
+  const apple = 'Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free:                               12345.\nPages active:                            300000.\nPages inactive:                          200000.\nPages speculative:                         5000.\nPages throttled:                              0.\nPages wired down:                         90000.\nPages purgeable:                          10000.\n';
+  assert.equal(Math.round(parseVmStat(apple) / 1048576), Math.round(((12345 + 200000 + 5000 + 10000) * 16384) / 1048576), 'Apple Silicon (16 KB pages)');
+  const intel = 'Mach Virtual Memory Statistics: (page size of 4096 bytes)\nPages free:                              100000.\nPages inactive:                          400000.\nPages speculative:                            10.\nPages purgeable:                              0.\n';
+  assert.equal(parseVmStat(intel), (100000 + 400000 + 10) * 4096, 'Intel Mac (4 KB pages)');
+  assert.equal(parseVmStat('not vm_stat output'), null, 'anything else falls back to os.freemem()');
+  assert.equal(parseVmStat(''), null);
+});

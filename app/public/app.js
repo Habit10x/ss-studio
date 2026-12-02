@@ -1,6 +1,7 @@
 // App shell: two primary workspaces (Template Studio, Video Studio) and the Shared Library drawer.
 import { $, h, toast } from './ui.js';
-import { get, getPerson } from './api.js';
+import { get, getPerson, setPerson } from './api.js';
+import { openAccount, openForcedPassword } from './account.js';
 import { ensurePerson } from './person.js';
 import { createLibrary } from './library.js';
 import { createTemplateStudio } from './template-studio.js';
@@ -34,11 +35,12 @@ refreshRend();
 setInterval(refreshRend, 10000);
 addEventListener('keydown', (e) => { if (e.key === 'Escape') library.close(); });
 
+const logout = async () => { await fetch('/api/auth/logout', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }); location.href = '/login'; };
 get('/api/auth/status').then((a) => {
   if (!a.enabled) return;
   const b = $('#logoutBtn');
   b.classList.remove('hidden');
-  b.addEventListener('click', async () => { await fetch('/api/auth/logout', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }); location.href = '/login'; });
+  b.addEventListener('click', logout);
 }).catch(() => {});
 
 get('/api/health').then((h2) => {
@@ -47,6 +49,24 @@ get('/api/health').then((h2) => {
 
 // who is using this browser decides which computers render this person's videos
 const showWho = () => { const b = $('#whoBtn'); b.textContent = `You: ${getPerson() || '(no name)'}`; b.classList.remove('hidden'); };
-$('#whoBtn').addEventListener('click', async () => { await ensurePerson({ force: true }); showWho(); refreshRend(); toast('Name changed. Videos you create from now on belong to it.', 'success'); });
-ensurePerson().then(() => { showWho(); refreshRend(); return show(location.hash === '#video' ? 'video' : 'template'); }).catch((e) => toast(e.message, 'error'));
+const start = () => show(location.hash === '#video' ? 'video' : 'template');
+get('/api/auth/status').then(async (a) => {
+  if (a.mode === 'users' && a.user) {
+    // employee accounts: who you are comes from your login, nobody is asked to type a name
+    setPerson(a.user.username);
+    if (a.user.mustChangePassword) { openForcedPassword(a.user, { logout }); return; } // only a first password so far: choose your own before anything else
+    const b = $('#whoBtn');
+    b.textContent = `You: ${a.user.displayName}`;
+    b.title = 'Your account: change your password, log out' + (a.user.role === 'admin' ? ', manage the team' : '');
+    b.classList.remove('hidden');
+    b.addEventListener('click', () => openAccount(a.user, { logout }));
+    refreshRend();
+    return start();
+  }
+  $('#whoBtn').addEventListener('click', async () => { await ensurePerson({ force: true }); showWho(); refreshRend(); toast('Name changed. Videos you create from now on belong to it.', 'success'); });
+  await ensurePerson();
+  showWho();
+  refreshRend();
+  return start();
+}).catch((e) => toast(e.message, 'error'));
 void h;

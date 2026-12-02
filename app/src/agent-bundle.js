@@ -4,10 +4,11 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { DIRS } from './config.js';
 
-export const AGENT_ENTRIES = ['agent/agent.mjs', 'agent/launch.mjs', 'agent/setup.mjs', 'agent/tune.mjs', 'scripts/render-cli.mjs', 'scripts/perf-bench.mjs'];
+export const AGENT_ENTRIES = ['agent/agent.mjs', 'agent/launch.mjs', 'agent/setup.mjs', 'agent/tune.mjs', 'agent/selftest.mjs', 'agent/updater.mjs', 'scripts/render-cli.mjs', 'scripts/perf-bench.mjs'];
 const ALLOWED_PACKAGES = new Set(['playwright']);
 const IMPORT = /(?:import|export)\s[^'"`;]*?from\s*['"]([^'"]+)['"]|import\s*['"]([^'"]+)['"]|import\(\s*['"]([^'"]+)['"]\s*\)/g;
 
@@ -44,9 +45,35 @@ export function stageAgentApp(dest, app = DIRS.root) {
   for (const p of ['playwright', 'playwright-core']) fs.cpSync(path.join(app, 'node_modules', p), path.join(dest, 'node_modules', p), { recursive: true });
   const root = JSON.parse(fs.readFileSync(path.join(app, 'package.json'), 'utf8'));
   fs.writeFileSync(path.join(dest, 'package.json'), JSON.stringify({ name: 'speaksharp-render-helper', version: readAgentVersion(app), private: true, type: 'module', dependencies: { playwright: root.dependencies.playwright } }, null, 2));
+  writeBundleManifest(dest, app);
+}
+
+/**
+ * A fingerprint of what the helper IS: every file outside node_modules (path and content) plus the playwright version. A helper
+ * compares it with the one the website advertises to know whether it is out of date. Written into the bundle as .bundle.json.
+ */
+export function writeBundleManifest(dest, app = DIRS.root) {
+  const h = crypto.createHash('sha256');
+  const walk = (dir, rel = '') => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      if (rel === '' && e.name === 'node_modules') continue;
+      if (e.name === '.bundle.json') continue;
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) walk(path.join(dir, e.name), r);
+      else { h.update(r); h.update('\0'); h.update(crypto.createHash('sha256').update(fs.readFileSync(path.join(dir, e.name))).digest()); }
+    }
+  };
+  walk(dest);
+  let playwright = '';
+  try { playwright = JSON.parse(fs.readFileSync(path.join(dest, 'node_modules', 'playwright', 'package.json'), 'utf8')).version; } catch { /* no playwright */ }
+  h.update(`playwright@${playwright}`);
+  const manifest = { version: readAgentVersion(app), hash: h.digest('hex'), playwright, builtAt: new Date().toISOString() };
+  fs.writeFileSync(path.join(dest, '.bundle.json'), JSON.stringify(manifest, null, 2));
+  return manifest;
 }
 
 let tarball = null;
+let bundleInfo = null;
 /** A .tgz of the staged helper, built once per process and kept in the data folder's tmp. */
 export function agentTarball() {
   tarball ||= (async () => {
@@ -54,6 +81,7 @@ export function agentTarball() {
     const out = path.join(DIRS.data, 'tmp', `agent-${readAgentVersion()}.tgz`);
     try {
       stageAgentApp(stage);
+      const manifest = JSON.parse(await fsp.readFile(path.join(stage, '.bundle.json'), 'utf8'));
       await fsp.mkdir(path.dirname(out), { recursive: true });
       await new Promise((resolve, reject) => {
         // a relative archive name: GNU tar (Git for Windows) reads "C:\..." as a remote host
@@ -62,8 +90,16 @@ export function agentTarball() {
         t.on('close', (c) => (c === 0 ? resolve() : reject(new Error(`tar exited with ${c}`))));
       });
       await fsp.rename(`${out}.part`, out);
+      const st = await fsp.stat(out);
+      const tarSha256 = await new Promise((resolve, reject) => { const hh = crypto.createHash('sha256'); fs.createReadStream(out).on('data', (c) => hh.update(c)).on('end', () => resolve(hh.digest('hex'))).on('error', reject); });
+      bundleInfo = { version: manifest.version, hash: manifest.hash, playwright: manifest.playwright, tarSha256, size: st.size };
       return out;
     } finally { await fsp.rm(stage, { recursive: true, force: true }).catch(() => {}); }
   })().catch((e) => { tarball = null; throw e; });
   return tarball;
 }
+
+/** What the website advertises to helpers: { version, hash, playwright, tarSha256, size }. Builds the bundle if it is not built yet. */
+export async function agentBundleInfo() { await agentTarball(); return bundleInfo; }
+/** The same, or null while the bundle is still being built (a heartbeat must never wait for it). */
+export const agentBundleInfoIfReady = () => bundleInfo;

@@ -10,8 +10,12 @@
 <main style="display:block;max-width:380px;padding-top:12vh">
   <section class="panel">
     <h1>SpeakSharp <span class="muted">/ Studio</span></h1>
-    <p class="muted">Enter the Studio password to continue.</p>
+    <p class="muted" id="intro">Enter the Studio password to continue.</p>
     <form id="form" autocomplete="on">
+      <div id="userRow" class="hidden">
+        <label for="user">Username</label>
+        <input id="user" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="40">
+      </div>
       <label for="pw">Password</label>
       <input id="pw" type="password" autocomplete="current-password" required autofocus>
       <div id="msg" role="alert" style="min-height:22px;margin-top:10px;color:#a12622;font-size:13px"></div>

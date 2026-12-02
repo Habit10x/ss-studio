@@ -8,8 +8,10 @@ import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { DIRS, PORTS, HOST, IS_LOOPBACK_BIND, PUBLIC, AUTH, SINGLE_PORT, SINGLE_ORIGIN, RENDER, LIMITS, ENGINE_VERSION, BIN } from './config.js';
 import * as auth from './auth.js';
+import * as users from './users.js';
+import { readiness } from './readiness.js';
 import * as agents from './agents.js';
-import { agentTarball } from './agent-bundle.js';
+import { agentTarball, agentBundleInfoIfReady } from './agent-bundle.js';
 import { ApiError, RenderError } from './errors.js';
 import { uuid, dirSize, listDirs, readJson } from './store.js';
 import { createCompositionServer } from './composition-server.js';
@@ -105,20 +107,29 @@ export function createApp() {
 
   // ---- login (only when STUDIO_PASSWORD is set). Everything except the login page, its assets, the auth
   // endpoints and /healthz needs a valid session cookie.
-  app.get('/api/auth/status', (req, res) => ok(res, { enabled: auth.authEnabled(), authenticated: auth.isAuthenticated(req) }));
+  const publicMe = (req) => users.publicUser(auth.userOf(req));
+  app.get('/api/auth/status', (req, res) => ok(res, { enabled: auth.authEnabled(), mode: auth.authMode(), authenticated: auth.isAuthenticated(req), user: publicMe(req) }));
   app.post('/api/auth/login', async (req, res) => {
     if (!auth.authEnabled()) return ok(res, { enabled: false });
     if (!String(req.headers['content-type'] || '').toLowerCase().startsWith('application/json')) throw new ApiError(415, 'UNSUPPORTED_MEDIA_TYPE', 'Send JSON');
-    const wait = auth.throttle(req.ip);
+    const b = dataFrom(req);
+    const who = auth.accountsEnabled() ? `u:${users.normalizeUsername(b.username).slice(0, 40)}` : null; // with accounts, failures are also counted per username
+    const wait = Math.max(auth.throttle(req.ip), who ? auth.throttle(who) : 0);
     if (wait) { res.set('Retry-After', String(wait)); throw new ApiError(429, 'TOO_MANY_ATTEMPTS', `Too many failed attempts. Try again in ${Math.ceil(wait / 60)} minute(s).`); }
-    if (!auth.passwordMatches(dataFrom(req).password)) {
+    let user = null;
+    let good;
+    if (auth.accountsEnabled()) { user = await users.verifyLogin(b.username, b.password); good = !!user; } else good = auth.passwordMatches(b.password);
+    if (!good) {
       auth.recordFailure(req.ip);
       await new Promise((r) => setTimeout(r, 500)); // slows guessing even before the limit is reached
-      throw new ApiError(401, 'BAD_PASSWORD', 'That password is not correct');
+      if (who) auth.recordFailure(who);
+      throw new ApiError(401, auth.accountsEnabled() ? 'BAD_LOGIN' : 'BAD_PASSWORD', auth.accountsEnabled() ? 'That username or password is not correct' : 'That password is not correct');
     }
     auth.clearFailures(req.ip);
-    res.set('Set-Cookie', auth.sessionCookie());
-    ok(res, { enabled: true, authenticated: true });
+    if (who) auth.clearFailures(who);
+    res.set('Set-Cookie', auth.sessionCookie(user));
+    if (user) users.recordLogin(user.username);
+    ok(res, { enabled: true, authenticated: true, mode: auth.authMode(), user: users.publicUser(user) });
   });
   app.post('/api/auth/logout', (req, res) => { res.set('Set-Cookie', auth.clearCookie()); ok(res, { authenticated: false }); });
   app.get('/login', (req, res) => { res.set('Cache-Control', 'no-store'); res.sendFile(path.join(DIRS.public, 'login.html')); });
@@ -129,6 +140,47 @@ export function createApp() {
   });
 
   // Until startup work is finished the API would show empty lists and fail renders: say so instead.
+  // someone who has only their first password (chosen by an administrator) must choose their own before anything else works
+  app.use((req, res, next) => {
+    const u = auth.userOf(req);
+    if (u?.mustChange && req.path.startsWith('/api/') && !['/api/auth/password', '/api/auth/status', '/api/auth/logout'].includes(req.path)) return res.status(403).json({ ok: false, error: { code: 'PASSWORD_CHANGE_REQUIRED', message: 'Choose your own password first' } });
+    next();
+  });
+
+  // ---- employee accounts (these need a login)
+  const requireAdmin = (req) => { const u = auth.userOf(req); if (!u || u.role !== 'admin') throw new ApiError(403, 'ADMIN_ONLY', 'Only an administrator can do this'); return u; };
+  app.post('/api/auth/password', async (req, res) => {
+    const me = auth.userOf(req);
+    if (!me) throw new ApiError(400, 'ACCOUNTS_OFF', 'Passwords are managed per employee only when employee accounts are switched on');
+    const b = dataFrom(req);
+    const updated = await users.changeOwnPassword(me.username, b.current, b.next);
+    res.set('Set-Cookie', auth.sessionCookie(updated)); // every other session of this person ends; this one continues
+    ok(res, { changed: true });
+  });
+  app.get('/api/users', async (req, res) => {
+    requireAdmin(req);
+    const all = await agents.listAgents(); // every computer: an administrator manages people and their computers, not their videos
+    const bundle = agentBundleInfoIfReady();
+    ok(res, users.listUsers().map((u) => {
+      const mine = all.filter((a) => !a.pending && agents.sameOwner(a.owner, u.username));
+      return {
+        ...u, computers: mine.length, computersOnline: mine.filter((c) => c.online).length,
+        machines: mine.map((c) => ({ name: c.name, online: c.online, lastSeen: c.lastSeen, os: c.info?.os || '', agentVersion: c.info?.agentVersion || '', update: c.info?.update || '', selfTest: c.info?.selfTest || '' })),
+        readiness: readiness(u, mine, bundle),
+      };
+    }));
+  });
+  app.post('/api/users', async (req, res) => { requireAdmin(req); const b = dataFrom(req); ok(res, await users.createUser({ username: b.username, displayName: b.displayName, password: b.password, role: b.role }), 201); });
+  app.put('/api/users/:username', async (req, res) => {
+    const me = requireAdmin(req);
+    const b = dataFrom(req);
+    const target = users.normalizeUsername(req.params.username);
+    if (target === me.username && (b.disabled === true || (b.role !== undefined && b.role !== 'admin'))) throw new ApiError(409, 'NOT_YOURSELF', 'You cannot disable or demote your own account. Ask another administrator.');
+    const updated = await users.updateUser(target, { displayName: b.displayName, password: b.password, disabled: b.disabled, role: b.role });
+    if (b.disabled === true) await agents.revokeOwner(target); // a disabled person's computers stop working with their account
+    ok(res, updated);
+  });
+
   app.use('/api', (req, res, next) => {
     if (runtime.ready || req.path.startsWith('/auth/')) return next();
     res.set('Retry-After', '5');
@@ -162,7 +214,8 @@ export function createApp() {
 
   // the name comes in a header; the video player and Download link are plain browser requests that cannot send one, so for GET
   // they pass it as ?person= (the name is a team label, not a secret)
-  const personOf = (req) => agents.cleanPerson(req.headers['x-studio-person'] ?? (req.method === 'GET' ? req.query.person : undefined));
+  // With employee accounts the person is the signed-in employee and nothing the browser sends can change that.
+  const personOf = (req) => (auth.accountsEnabled() ? (auth.userOf(req)?.username || '') : agents.cleanPerson(req.headers['x-studio-person'] ?? (req.method === 'GET' ? req.query.person : undefined)));
 
   // ---- render agents: other computers that render queued jobs. These endpoints use a bearer token, not the login cookie.
   const agentAuth = async (req, res, next) => {
@@ -176,8 +229,9 @@ export function createApp() {
   const short = (v, n = 80) => String(v ?? '').slice(0, n);
   app.post('/api/agent/heartbeat', agentAuth, (req, res) => {
     const i = dataFrom(req).info || {};
-    agents.touch(req.agent.id, { os: short(i.os), cpus: Number(i.cpus) || 0, memGb: Number(i.memGb) || 0, node: short(i.node, 20), ffmpeg: short(i.ffmpeg, 60), agentVersion: short(i.agentVersion, 20), gpu: short(i.gpu, 40), perf: short(i.perf, 100), busy: Number(i.busy) || 0 });
-    ok(res, { mode: RENDER.mode, leaseSeconds: RENDER.leaseSeconds, minAgentVersion: RENDER.minAgentVersion });
+    agents.touch(req.agent.id, { os: short(i.os), cpus: Number(i.cpus) || 0, memGb: Number(i.memGb) || 0, node: short(i.node, 20), ffmpeg: short(i.ffmpeg, 60), agentVersion: short(i.agentVersion, 20), gpu: short(i.gpu, 40), perf: short(i.perf, 100), busy: Number(i.busy) || 0, update: short(i.update, 130), selfTest: short(i.selfTest, 130) });
+    // the helper bundle this website serves: a helper whose own copy differs downloads it and installs it when idle (null while it is being built, or when updates are off)
+    ok(res, { mode: RENDER.mode, leaseSeconds: RENDER.leaseSeconds, minAgentVersion: RENDER.minAgentVersion, bundle: process.env.AGENT_UPDATE === 'off' ? null : agentBundleInfoIfReady() });
   });
   // A connection code is redeemed once for the permanent token. No login and no token yet, so it is rate-limited per address.
   const pairTries = new Map();
@@ -420,7 +474,7 @@ export function createApp() {
 
 // ---------------------------------------------------------------- startup
 export async function start() {
-  if (!IS_LOOPBACK_BIND && !AUTH.password) throw new Error(`Refusing to listen on ${HOST} without a login. Set STUDIO_PASSWORD (at least 8 characters), or leave BIND_HOST unset to listen on this machine only.`);
+  if (!IS_LOOPBACK_BIND && !auth.authEnabled()) throw new Error(`Refusing to listen on ${HOST} without a login. Set STUDIO_ADMIN_USER and STUDIO_ADMIN_PASSWORD (employee accounts) or STUDIO_PASSWORD (one shared password, at least 8 characters), or leave BIND_HOST unset to listen on this machine only.`);
   if (SINGLE_ORIGIN && SINGLE_PORT) throw new Error('Choose one: SINGLE_ORIGIN=1 (no domain of your own, one address) or SINGLE_PORT=1 (two hostnames).');
   if (SINGLE_ORIGIN && PUBLIC.composition) throw new Error('SINGLE_ORIGIN=1 serves the sandbox from the same address; do not set COMPOSITION_PUBLIC_URL.');
   if (SINGLE_ORIGIN && !PUBLIC.admin) throw new Error('SINGLE_ORIGIN=1 needs PUBLIC_URL (your public https address). On Railway it is picked up from RAILWAY_PUBLIC_DOMAIN once you have generated a domain for the service.');
@@ -449,6 +503,7 @@ export async function start() {
   const created = await templates.seedTemplates();
   const recovered = await jobs.recoverJobs();
   runtime.ready = true;
+  if (process.env.AGENT_UPDATE !== 'off') agentTarball().catch(() => {}); // build the helper bundle now so no heartbeat has to wait for it
   const stop = async () => {
     server.closeAllConnections?.();
     await new Promise((r) => server.close(r));

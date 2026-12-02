@@ -96,6 +96,19 @@ export async function revokeAgent(id, by) {
   seen.delete(id);
 }
 
+/** Removes every computer and waiting connection code of one person (their account was disabled). */
+export async function revokeOwner(owner) {
+  let gone = [];
+  await updateJson(file(), (d) => {
+    gone = d.agents.filter((a) => sameOwner(a.owner, owner)).map((a) => a.id);
+    d.agents = d.agents.filter((a) => !sameOwner(a.owner, owner));
+    d.pending = (d.pending || []).filter((a) => !sameOwner(a.owner, owner));
+    return d;
+  }, EMPTY);
+  for (const id of gone) seen.delete(id);
+  return gone.length;
+}
+
 /** Returns the agent for a bearer token, or null. Compares hashes in constant time. */
 export async function authenticate(token) {
   if (typeof token !== 'string' || !token.startsWith('ssa_') || token.length > 100) return null;

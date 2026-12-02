@@ -37,7 +37,7 @@ Start menu → *SpeakSharp Render*: **Start rendering**, **Stop rendering (pause
 
 ### Mac: one line in Terminal
 
-The Mac tab shows one line, for example `curl -fsSL https://your-studio.up.railway.app/install/mac.sh | bash -s -- ssc1.…`. Open **Terminal** (Cmd+Space, type *Terminal*), paste it, press Enter. It downloads Node, FFmpeg and the browser into your own folders (no password, no `sudo`), connects, and installs a LaunchAgent so the helper starts at login. Files fetched this way carry no macOS quarantine mark, so there is no "unidentified developer" warning. The page links to the script so you can read it first. Remove it with `bash "$HOME/Library/Application Support/SpeakSharp Render/uninstall.sh"`. **The Mac installer has not yet been run on a real Mac**; if it fails, the Terminal output shows where.
+The Mac tab shows one line, for example `curl -fsSL https://your-studio.up.railway.app/install/mac.sh | bash -s -- ssc1.…`. Open **Terminal** (Cmd+Space, type *Terminal*), paste it, press Enter. It downloads Node, FFmpeg and the browser into your own folders (no password, no `sudo`), connects, and installs a LaunchAgent so the helper starts at login. Files fetched this way carry no macOS quarantine mark, so there is no "unidentified developer" warning. The page links to the script so you can read it first. Remove it with `bash "$HOME/Library/Application Support/SpeakSharp Render/uninstall.sh"`. Before it connects, the installer runs `agent.mjs --selftest` (FFmpeg and ffprobe, the H.264 and AAC encoders, every video and audio filter the renderer uses, and the browser drawing a frame) and stops with the failing line if this Mac cannot render, without using up your connection code. The helper reads the Mac's available memory from `vm_stat` (macOS counts idle memory as cache, so the usual figure makes a healthy Mac look full), keeps the Mac awake with `caffeinate` only while a video is rendering, and runs as a normal-priority LaunchAgent (the "Background" setting would limit it to the slow efficiency cores of an Apple Silicon Mac). **The Mac installer has not yet been run on a real Mac**; if it fails, the Terminal output shows where.
 
 ### Other (developers)
 
@@ -89,6 +89,28 @@ For a team of, say, 5 to 10 people, each with their own laptop or PC (Windows or
   Asking for someone else's item by its address answers "not found". Fonts, music, sound effects, images and **templates are the shared library** and stay shared.
 * **Only the owner can remove a computer** or cancel its connection code.
 * **Shared items.** Anything with no owner (made before names existed, or by a script that calls the API directly without a name) is shared: everyone can see it, and only computers connected without a name, or the server, render it.
+
+### Employee accounts (a username and password each)
+
+Set `STUDIO_ADMIN_USER` and `STUDIO_ADMIN_PASSWORD` on the server and the shared password is replaced by **individual accounts**:
+
+* **Log in** with a username and password. Who you are comes **only from your login session**: a name in a header, an address or a request body changes nothing, so nobody can see or use a colleague's videos, source videos, batches or computers by typing their name.
+* **The administrator** (the account named by the environment) adds employees in the page: your name button → *Manage the team* → *Add employee* (username, name, first password). They can also set a new password for someone and disable an account. Disabling signs the person out at once and removes their connected computers. The last active administrator can never be disabled or demoted, and nobody can disable themselves. An administrator manages people and their computers, **not their videos**.
+* **Every employee** can change their own password (name button → *Change your password*); that signs out their other sessions.
+* **Connecting a computer** while logged in makes it that employee's computer automatically; nobody types a name.
+* **Videos wait for the employee's own computer.** With accounts `RENDER_MODE` defaults to `agent`: the server does not render an employee's video when their computer is off; it stays *queued* (the job panel says "Waiting for your computer") and starts when the computer is back. Set `RENDER_MODE=auto` if you would rather the server render it meanwhile.
+* Passwords are stored only as scrypt hashes in `data/users.json`; repeated wrong passwords lock logins for ten minutes (per address and per username); the session lasts `STUDIO_SESSION_HOURS` (12).
+* Videos made before accounts existed belong to the name that was typed then; an employee whose username is that name sees them.
+
+### Helpers update themselves
+
+An installed helper (started by `launch.mjs`, which the installers set up) keeps itself current. Every heartbeat carries the website's helper bundle (`version`, a content `hash`, the playwright version). A helper whose own `.bundle.json` differs downloads `/install/agent.tgz`, checks its size, SHA-256 and files, unpacks it beside the installed copy and, **when no video is rendering**, exits with code 75; the supervisor swaps the new copy in and starts it. If the new copy does not stay up for 90 seconds the supervisor puts the old one back and never tries that release again. Only the helper's own code changes: when a release needs another browser component the helper reports "needs the helper reinstalled" instead of updating. `AGENT_UPDATE=off` (server) or `AGENT_AUTOUPDATE=0` (helper) turns it off; a helper started by hand (`npm run agent`) never updates itself.
+
+At start the helper also runs the self-test (`agent.mjs --selftest`) and reports the result and its update state to the website.
+
+### First passwords, readiness and the rollout check
+
+A password an administrator sets (a new employee, or a reset) is only a **first password**: the person must choose their own at their first login before anything else works. The Team screen shows each person's readiness (invited / no computer / computer offline / cannot render / ready) and shows a card to copy with the address, username and first password. `STUDIO_URL=... ADMIN_USER=... ADMIN_PASSWORD=... node scripts/rollout-check.mjs [--watch]` prints the same verdicts in a terminal and exits 1 while anyone is not ready.
 
 **This is a trusted-team arrangement, not a security boundary.** There is one shared Studio password and no individual accounts, so anyone who knows the password could type another person's name and then see that person's videos, and could make videos that render on that person's computer. If you need protection against that, the next step is individual logins (a password per person); it is not built.
 

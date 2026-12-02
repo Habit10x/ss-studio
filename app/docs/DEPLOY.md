@@ -61,7 +61,8 @@ On Railway (one public port) see [RAILWAY.md](RAILWAY.md); it uses `SINGLE_PORT=
 
 | Variable | Meaning |
 |---|---|
-| `STUDIO_PASSWORD` | enables the login (min. 8 characters); required when `BIND_HOST` is not loopback |
+| `STUDIO_ADMIN_USER`, `STUDIO_ADMIN_PASSWORD` | employee accounts: creates the first administrator (password min. 8 characters); the administrator adds everyone else in the page (name button, then Manage the team). Passwords are stored only as scrypt hashes in `data/users.json`. `STUDIO_ADMIN_RESET=1` re-applies the administrator password at start-up |
+| `STUDIO_PASSWORD` | the older single shared password (min. 8 characters); one of the two logins is required when `BIND_HOST` is not loopback |
 | `STUDIO_SESSION_HOURS` | session lifetime, default 12 |
 | `BIND_HOST` | address to listen on, default `127.0.0.1` (the container sets `0.0.0.0`) |
 | `PUBLIC_URL` / `COMPOSITION_PUBLIC_URL` | public https addresses of the app and of the separate render origin |
