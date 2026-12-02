@@ -1,7 +1,7 @@
 // Video Studio: apply a published template to a source video (single) or to a spreadsheet of rows (bulk).
 // Edits here only ever change a job-only copy; the published version is never touched.
 import { h, clear, toast, debounce, pill, problemList, stateClass, fmtBytes } from './ui.js';
-import { get, post, put, upload, errMsg } from './api.js';
+import { get, post, put, upload, errMsg, outputUrl } from './api.js';
 import { validateConfig, resolveParams, applySourcePolicy, coerceValue, reconcileParams } from '/shared/params.js';
 import { createPreviewPanel } from './preview.js';
 import { createBulk } from './bulk.js';
@@ -337,8 +337,8 @@ export function createVideoStudio({ library }) {
       j.state === 'cancelled' ? h('div', { class: 'note', text: 'Cancelled.' }) : null,
       problemList((j.validation?.warnings || []).map((w) => ({ message: w.message })), 'warn', 'Warnings'),
       problemList((j.output?.layoutWarnings || []).map((m) => ({ message: m })), 'warn', 'Layout checks'),
-      j.state === 'completed' ? h('div', {}, h('video', { controls: true, src: `/api/jobs/${j.id}/output?inline=1`, style: { width: '100%', maxWidth: '260px', borderRadius: '8px', background: '#000' } }),
-        h('div', { class: 'row' }, h('a', { href: `/api/jobs/${j.id}/output`, download: j.output.filename }, h('button', { class: 'primary', text: `Download ${j.output.filename}` })), h('small', { class: 'muted', text: `${j.output.info.width}x${j.output.info.height} · ${j.output.info.codec} · ${j.output.info.audio} · ${fmtBytes(j.output.info.bytes)} · rendered in ${(j.output.renderMs / 1000).toFixed(1)}s` }))) : null,
+      j.state === 'completed' ? h('div', {}, h('video', { controls: true, src: outputUrl(j.id, true), style: { width: '100%', maxWidth: '260px', borderRadius: '8px', background: '#000' } }),
+        h('div', { class: 'row' }, h('a', { href: outputUrl(j.id), download: j.output.filename }, h('button', { class: 'primary', text: `Download ${j.output.filename}` })), h('small', { class: 'muted', text: `${j.output.info.width}x${j.output.info.height} · ${j.output.info.codec} · ${j.output.info.audio} · ${fmtBytes(j.output.info.bytes)} · rendered in ${(j.output.renderMs / 1000).toFixed(1)}s` }))) : null,
       h('details', {}, h('summary', { text: `Log (${j.logs?.length || 0})` }), h('div', { class: 'logbox' }, (j.logs || []).map((l) => h('div', { class: l.level, text: `${l.t.slice(11, 19)} ${l.msg}` }))))].filter(Boolean)); // append() would print a null child as the word "null"
   }
 

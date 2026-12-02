@@ -99,6 +99,22 @@ Segments must be ordered, non-overlapping and inside the source. Original audio 
 4. No banned APIs, no external URLs, fonts and assets referenced by id.
 5. Parameters in `config.json` match every `ctx.params.*` the code reads.
 
+## 7b. Make it fast to render
+
+The engine renders a template one of two ways, and picks by itself (the publish check tells you which one a draft gets):
+
+* **Fast renderer (about 4x quicker).** Most frames are not drawn by the browser at all. For every stretch of frames whose look does not change it takes the browser's picture of what is *behind* the video, what is *in front* of it and the shape of the video window **once**, and lets FFmpeg play the footage between them. A stretch where the picture and the look both hold still (a freeze, a pause, the call-to-action) is drawn once and repeated. Only the frames that animate (a transition, a fade) are drawn by the browser, exactly as in the normal renderer. The result is checked against the browser's own render of sample frames and thrown away if it differs.
+* **Normal renderer.** The browser draws and captures every frame. Always correct, about 4x slower. Used when the fast renderer cannot reproduce the template (the reason is shown at publish and in the job log), and as the safety net.
+
+The fast renderer decides **per frame**, so a template does not have to be perfect: a frame it cannot build (a blur on the video, a rewind) is just drawn by the browser, and the rest still goes fast. At least 40 % of the frames must be buildable. To make a template qualify:
+
+1. **One video window.** Put the source frame in a single container that only moves, scales and rounds its corners (`transform: translate / scale`, `border-radius`, `overflow: hidden`), with `object-fit: cover` or `fill`, centred. Nothing else inside it.
+2. **No effect on the video while it plays:** no `filter`, `backdrop-filter`, `mix-blend-mode`, `clip-path`, `mask`, `box-shadow`, border or background on the video or its window, no rotation or skew, no partial opacity. To dim the footage, put a semi-transparent element *in front of* it; to blur it, blur it only while the picture is frozen (a frozen stretch is drawn once by the browser, so any effect is fine there). An identity filter such as `blur(0px) brightness(1)` counts as no filter.
+3. **Graphics are separate elements** painted behind or in front of the window. Avoid `canvas`, `svg`, `video`, `iframe` and `embed` in the stage (an SVG icon can be an `<img>` or a CSS mask).
+4. **Keep animations short.** Every frame that moves costs about 0.1 s in the browser; a 2 s transition is 60 frames, an effect that never stops (a pulse, a ticker) makes every frame a browser frame. After an animation ends, let the style settle to fixed values.
+5. **Change the source picture's order or speed only through `getSourceSegments`** (freeze, rewind, replay). A freeze with a settled look is drawn once; forward replays at normal speed are built by FFmpeg; the rewind itself is drawn by the browser.
+6. **Whole pixels.** At rest, the video window should sit on whole pixels (a 20 % shrink of 1080 x 1920 does).
+
 ## 8. Prompt template for the AI
 
 > Write a SpeakSharp template as four complete files following ENGINE_CONTRACT.md exactly.

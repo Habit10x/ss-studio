@@ -122,9 +122,13 @@ export const PERF = {
   ffmpegBackend: ['auto', 'rendi', 'local'].includes(String(process.env.RENDER_FFMPEG || '').toLowerCase()) ? String(process.env.RENDER_FFMPEG).toLowerCase() : 'auto',
   // x264 speed/size trade-off for final videos: slower presets make smaller files at the same picture quality (CRF)
   preset: ['ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow'].includes(String(process.env.RENDER_X264_PRESET || '').toLowerCase()) ? String(process.env.RENDER_X264_PRESET).toLowerCase() : 'medium',
-  // the hybrid renderer's encode is its bottleneck: 'fast' is 11% quicker than 'medium' with no measurable loss (whole-video SSIM 0.99721 vs 0.99725); RENDER_X264_PRESET overrides both
-  hybridPreset: process.env.RENDER_X264_PRESET ? undefined : 'fast',
-  prefetch: process.env.RENDER_PREFETCH !== '0',                            // the page loads the next source frames while it captures the current one (same pixels, less waiting)
+  // the hybrid renderer's encode is its bottleneck. Measured on a 20 s T01 (2-core laptop): the FFmpeg step takes 14.2 s on 'fast' and 8.6 s on
+  // 'veryfast' (-39%); against the normal render the whole-video SSIM is 0.99752 (medium), 0.99748 (fast), 0.99700 (veryfast), and the file is 10% smaller
+  // than 'fast'. ('superfast' is no quicker to a useful degree and its file is 60% bigger.) RENDER_X264_PRESET overrides both renderers.
+  hybridPreset: process.env.RENDER_X264_PRESET ? undefined : 'veryfast',
+  // the normal renderer does not draw a frame again when its look and source picture equal the frame before (checked on the ends of each stretch)
+  dedupe: process.env.RENDER_DEDUPE !== '0',
+  prefetch: process.env.RENDER_PREFETCH !== '0',                          // the page loads the next source frames while it captures the current one (same pixels, less waiting)
   capture: process.env.RENDER_CAPTURE === 'jpeg' ? 'jpeg' : 'png',          // how each drawn frame leaves the browser: lossless PNG, or JPEG (cheaper to produce)
   jpegQuality: clampInt(process.env.RENDER_JPEG_QUALITY, 95, 50, 100),
 };

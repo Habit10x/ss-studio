@@ -1,6 +1,6 @@
 // Template Studio: author, preview, check and publish templates.
 import { h, clear, toast, debounce, pill, problemList, stateClass } from './ui.js';
-import { get, post, put, del, upload, errMsg } from './api.js';
+import { get, post, put, del, upload, errMsg, outputUrl } from './api.js';
 import { validateConfig } from '/shared/params.js';
 import { createPreviewPanel } from './preview.js';
 
@@ -200,8 +200,15 @@ export function createTemplateStudio({ library }) {
         h('div', { class: 'row' }, h('h1', { text: 'Sample clip' }), h('button', { class: 'fixed', text: 'Close', onClick: close })),
         h('p', { class: 'muted', text: `Low-resolution render of the current files with the sample footage (${(job.output.renderMs / 1000).toFixed(1)}s). It is not saved to outputs/; publish and use Video Studio for the real MP4.` }),
         problemList((job.output.layoutWarnings || []).map((m) => ({ message: m })), 'warn', 'Layout checks'),
-        h('video', { controls: true, src: `/api/jobs/${job.id}/output?inline=1`, style: { maxHeight: '70vh', maxWidth: '100%', display: 'block', margin: '10px auto', borderRadius: '8px', background: '#000' } }))));
+        h('video', { controls: true, src: outputUrl(job.id, true), style: { maxHeight: '70vh', maxWidth: '100%', display: 'block', margin: '10px auto', borderRadius: '8px', background: '#000' } }))));
     } catch (e) { toast(errMsg(e), 'error'); } finally { sampleBtn.disabled = false; sampleBtn.textContent = 'Render sample clip'; }
+  }
+
+  // advice from the publish check: does the fast renderer (about 4x quicker) build this template?
+  function fastRenderNote(f) {
+    if (!f) return null;
+    if (f.eligible) return h('div', { class: 'note ok', text: `Fast render: yes. ${Math.round(f.coverage * 100)}% of the frames are built by the fast renderer; the browser draws the other ${f.browserFrames} of ${f.totalFrames}.` });
+    return problemList([{ message: `${f.reason}. This template will render with the slower normal renderer (a 60 s video takes about 4 minutes instead of 1). See "Make it fast to render" in ENGINE_CONTRACT.md.` }], 'warn', 'Fast render: no');
   }
 
   async function runCheck(thenPublish) {
@@ -214,6 +221,7 @@ export function createTemplateStudio({ library }) {
       problemList(r.errors, 'bad', 'Cannot publish yet'),
       problemList(r.warnings, 'warn', 'Warnings'),
       problemList(r.layoutWarnings.map((w) => ({ message: w.message })), 'warn', 'Layout checks'),
+      fastRenderNote(r.fastRender),
       r.stills.length ? h('div', { class: 'frames' }, r.stills.map((s) => h('figure', {}, h('img', { src: `${s.url}?t=${Date.now()}`, alt: `${s.name} frame` }), h('figcaption', { class: 'muted', text: `${s.name} (${s.t}s)` })))) : null,
       r.ok ? h('div', { class: 'note ok', text: 'The template compiled and rendered all three checkpoints.' }) : null);
     if (!thenPublish) { if (out) clear(out).append(body); return; }

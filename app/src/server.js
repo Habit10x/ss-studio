@@ -160,7 +160,9 @@ export function createApp() {
     ok(res, { catalogues: manifest.catalogues || [], note: manifest.note, recipes, assets: assets.filter((a) => a.kind !== 'video' || !a.tags?.includes('batch')) });
   });
 
-  const personOf = (req) => agents.cleanPerson(req.headers['x-studio-person']);
+  // the name comes in a header; the video player and Download link are plain browser requests that cannot send one, so for GET
+  // they pass it as ?person= (the name is a team label, not a secret)
+  const personOf = (req) => agents.cleanPerson(req.headers['x-studio-person'] ?? (req.method === 'GET' ? req.query.person : undefined));
 
   // ---- render agents: other computers that render queued jobs. These endpoints use a bearer token, not the login cookie.
   const agentAuth = async (req, res, next) => {

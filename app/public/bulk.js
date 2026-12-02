@@ -1,6 +1,6 @@
 // Bulk tab: spreadsheet -> validated rows -> sequential renders. Spreadsheet cells are data, never code.
 import { h, clear, toast, pill, problemList, stateClass } from './ui.js';
-import { get, post, upload, errMsg } from './api.js';
+import { get, post, upload, errMsg, outputUrl } from './api.js';
 
 const STANDARD = ['template_id', 'template_version', 'challenge_number', 'video_url', 'hook_html', 'challenge_html', 'music_id', 'overrides_json', 'row_id'];
 
@@ -93,7 +93,7 @@ export function createBulk({ getPublished, preview, listPresets, onJobsChanged }
             j && ['queued', 'rendering'].includes(j.state) ? h('div', {}, h('small', { text: `${j.progress?.phase || 'queued'}${j.progress?.total ? ` ${j.progress.frame}/${j.progress.total}` : ''}` }), h('div', { class: 'progress' }, h('div', { style: { width: `${pct}%` } }))) : null,
             r.warnings.length ? h('details', {}, h('summary', { text: `${r.warnings.length} warning(s)` }), r.warnings.map((w) => h('div', { style: { color: '#8a5a00' }, text: w.message }))) : null,
             j?.layoutWarnings?.length ? h('details', {}, h('summary', { text: `${j.layoutWarnings.length} layout warning(s)` }), j.layoutWarnings.map((m) => h('div', { style: { color: '#8a5a00' }, text: m }))) : null),
-          h('td', {}, j?.state === 'completed' ? h('a', { href: `/api/jobs/${j.id}/output`, text: 'Download' }) : ''),
+          h('td', {}, j?.state === 'completed' ? h('a', { href: outputUrl(j.id), text: 'Download' }) : ''),
           h('td', {}, r.data.sourceAssetId && r.data.version ? h('button', { class: 'small', text: 'Preview', onClick: () => previewRow(r.row) }) : ''));
       }))));
   }

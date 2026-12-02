@@ -15,6 +15,9 @@ export const hasChosenPerson = () => { try { return localStorage.getItem('ss_per
 export const getPerson = () => { try { return localStorage.getItem('ss_person') || ''; } catch { return ''; } };
 export const setPerson = (name) => { try { localStorage.setItem('ss_person', String(name || '').replace(/\s+/g, ' ').trim().slice(0, 40)); } catch { /* storage blocked */ } };
 
+/** Address of a finished video for the player (inline) or the Download link: plain browser requests cannot send the person header. */
+export const outputUrl = (jobId, inline = false) => `/api/jobs/${jobId}/output?${inline ? 'inline=1&' : ''}person=${encodeURIComponent(getPerson())}`;
+
 async function request(method, path, { body, form } = {}) {
   const init = { method, headers: {} };
   const who = getPerson();

@@ -9,7 +9,7 @@ import { ApiError } from './errors.js';
 import { assertId, safeJoin, readJson, writeJsonAtomic, listDirs, updateJson, exists, uuid } from './store.js';
 import { runtime } from './runtime.js';
 import { assemble, assetHashes, engineInfo } from './compose.js';
-import { renderStills, getBrowser } from './renderer.js';
+import { renderStills, getBrowser, analyzeFastRender } from './renderer.js';
 import { listSeedTemplateIds, loadSeedTemplate } from './seed.js';
 import { ensureDefaultSample, getAsset } from './library.js';
 import { validateConfig } from '../shared/params.js';
@@ -237,6 +237,8 @@ export async function publishCheck(id) {
     result.duration = r.info.duration;
     result.blockedRequests = r.blockedRequests;
     if (r.blockedRequests.length) result.warnings.push({ code: 'NETWORK_BLOCKED', field: 'js', message: `The template tried to reach the network (${r.blockedRequests.length} request(s) were blocked)` });
+    // will the fast renderer build this template? (advice only: it never blocks publishing, the normal renderer always works)
+    try { result.fastRender = await analyzeFastRender({ template, config: asm.config, inputs: asm.inputs, params: asm.params, source: asm.source, assets: asm.assets, comp: runtime.comp }); } catch { result.fastRender = null; }
     result.ok = true;
     await updateJson(draftFile(id), (d) => { if (contentHash(d) === hash) d.checked = { hash, at: now(), stills: result.stills.map((s) => s.name) }; return d; });
     return result;

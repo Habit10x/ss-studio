@@ -51,6 +51,7 @@ export async function core({ api, server, test, state }) {
     eq(p0.error?.code, 'CHECK_REQUIRED', 'publishing without a publish check is refused');
     const chk = await api.post(`/api/templates/${id}/publish-check`);
     assert(chk.data.ok && chk.data.stills.length === 3, `publish check: ${JSON.stringify(chk.data.errors)}`);
+    assert(chk.data.fastRender && typeof chk.data.fastRender.eligible === 'boolean' && (chk.data.fastRender.eligible || chk.data.fastRender.reason), `the publish check says whether the fast renderer builds the draft: ${JSON.stringify(chk.data.fastRender)}`);
     for (const st of chk.data.stills) { const img = await api.get(st.url, { raw: true }); assert(isPng(img.buffer), `check image ${st.name}`); }
     const p1 = await api.post(`/api/templates/${id}/publish`, {});
     eq(p1.error?.code, 'CONFIRMATION_REQUIRED', 'publishing without confirmation is refused');

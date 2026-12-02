@@ -6,7 +6,8 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createCompositionServer } from '../../src/composition-server.js';
 import { closeBrowser } from '../../src/renderer.js';
-import { renderWithSeed } from '../render-cli.mjs';
+import { renderWithSeed, analyzeWithSeed } from '../render-cli.mjs';
+import { loadSeedTemplate } from '../../src/seed.js';
 import { APP, assert, eq } from './harness.mjs';
 import { ffprobeJson } from './lib.mjs';
 
@@ -31,6 +32,16 @@ function audioSamples(file) {
   const r = spawnSync('ffmpeg', ['-v', 'error', '-nostdin', '-i', file, '-vn', '-ac', '1', '-ar', '16000', '-f', 's16le', '-'], { maxBuffer: 1 << 28 });
   assert(r.status === 0, 'audio decode');
   return new Int16Array(r.stdout.buffer, r.stdout.byteOffset, Math.floor(r.stdout.length / 2));
+}
+
+/** Relative difference of the original sound of two MP4s (0 = identical samples). */
+function audioDiff(a, b) {
+  const x = audioSamples(a); const y = audioSamples(b);
+  let diff = 0; let mag = 0;
+  for (let i = 0; i < Math.min(x.length, y.length); i++) { diff += Math.abs(x[i] - y[i]); mag += Math.abs(y[i]); }
+  assert(Math.abs(x.length - y.length) <= 16000 / 30, `audio length ${x.length} vs ${y.length}`);
+  assert(mag > 0, 'the reference has sound');
+  return diff / mag;
 }
 
 export async function hybrid({ test }) {
@@ -85,16 +96,54 @@ export async function hybrid({ test }) {
       return `picture ${s.mean.toFixed(4)} mean / ${s.min.toFixed(4)} worst`;
     });
 
-    await test('HYBRID', 'T03 (freeze and rewind) cannot be built from layers: the normal renderer is used and says why, with the same result as always', async () => {
+    await test('HYBRID', 'T03 (freeze, blur, rewind, replay): FFmpeg builds the playing and frozen parts, the browser draws the animated frames, and the result matches the normal renderer: picture, length and sound', async () => {
       logs.length = 0;
       const h = await render({ source: tagged, template: 'T03', out: 'h4.mp4', opts: { engine: 'hybrid' } });
-      eq(h.engine, 'universal', 'the normal renderer was used');
-      assert(logs.some((l) => /Fast renderer not used: /.test(l)), `the reason is logged: ${logs.filter((l) => /Fast/.test(l)).join(' | ')}`);
-      const n = await render({ source: tagged, template: 'T03', out: 'n4.mp4', opts: { engine: 'universal' } });
-      const s = ssim(path.join(root, 'h4.mp4'), path.join(root, 'n4.mp4'), root);
-      assert(s.min > 0.999, `identical picture (worst frame ${s.min})`);
+      const n = await render({ source: tagged, template: 'T03', out: 'n4.mp4', opts: { engine: 'universal', dedupe: false } });
+      eq(h.engine, 'hybrid', `the fast renderer was used (${logs.filter((l) => /Fast/.test(l)).join(' | ')})`);
+      assert(h.hybrid.coverage > 0.5, `steady frames ${Math.round(h.hybrid.coverage * 100)}%`);
+      assert(h.hybrid.kinds.layer >= 1 && h.hybrid.kinds.const >= 1, `layered and repeated stretches: ${JSON.stringify(h.hybrid.kinds)}`);
       eq(h.totalFrames, n.totalFrames, 'frame count');
-      return `${logs.find((l) => /Fast renderer not used/.test(l))}`;
+      const a = info(path.join(root, 'h4.mp4')); const b = info(path.join(root, 'n4.mp4'));
+      eq(Number(a.v.nb_frames), Number(b.v.nb_frames), 'identical frame count in the files');
+      assert(Math.abs(a.dur - b.dur) < 1 / 30, `duration ${a.dur} vs ${b.dur}`);
+      const s = ssim(path.join(root, 'h4.mp4'), path.join(root, 'n4.mp4'), root);
+      eq(s.frames, Number(a.v.nb_frames), 'every frame compared');
+      assert(s.mean >= 0.99 && s.min >= 0.95, `picture: mean ${s.mean.toFixed(4)}, worst ${s.min.toFixed(4)}`);
+      const d = audioDiff(path.join(root, 'h4.mp4'), path.join(root, 'n4.mp4'));
+      assert(d < 0.02, `sound follows the freeze and rewind exactly (relative difference ${d.toFixed(5)})`);
+      return `${Math.round(h.hybrid.coverage * 100)}% steady (${JSON.stringify(h.hybrid.kinds)}); picture ${s.mean.toFixed(4)} mean / ${s.min.toFixed(4)} worst`;
+    });
+
+    await test('HYBRID', 'normal renderer: frames with the same look and source picture are not drawn again, and the video is byte-identical to drawing every frame', async () => {
+      logs.length = 0;
+      const d = await render({ source: tagged, template: 'T03', out: 'd4.mp4', opts: { engine: 'universal', dedupe: true } });
+      eq(d.engine, 'universal', 'the normal renderer was used');
+      const line = logs.find((l) => /Repeated frames: (\d+) of/.test(l));
+      assert(line, `the skipped frames are reported: ${logs.filter((l) => /Repeated|Frames /.test(l)).join(' | ')}`);
+      assert(fs.readFileSync(path.join(root, 'd4.mp4')).equals(fs.readFileSync(path.join(root, 'n4.mp4'))), 'byte-identical to the render that drew every frame');
+      return line.replace(/^info: /, '');
+    });
+
+    await test('HYBRID', 'a filter on the video the whole time cannot be built by FFmpeg: the normal renderer is used and the reason names the filter', async () => {
+      logs.length = 0;
+      const templateFiles = await loadSeedTemplate('T01');
+      templateFiles.css += '\n#video { filter: blur(2px) !important; }\n';
+      const h = await render({ source: tagged, out: 'h6.mp4', opts: { engine: 'hybrid', templateFiles } });
+      eq(h.engine, 'universal', 'the normal renderer was used');
+      const line = logs.find((l) => /Fast renderer not used: /.test(l));
+      assert(line && /filter on the video/.test(line), `the reason is logged: ${line}`);
+      return line.replace(/^info: /, '');
+    });
+
+    await test('HYBRID', 'the planning report (used by the publish check): T01, T02 and T03 qualify; a template with a constant blur does not, and says why', async () => {
+      const ask = (templateFiles, template) => analyzeWithSeed({ source: tagged, template, templateFiles, number: '001', hook: 'Watch carefully', challenge: 'Sell me this pen.', comp, log: () => {} });
+      for (const id of ['T01', 'T02', 'T03']) { const r = await ask(null, id); assert(r.eligible && r.coverage > 0.5, `${id}: ${JSON.stringify(r)}`); }
+      const files = await loadSeedTemplate('T01');
+      files.css += '\n#video { filter: blur(2px) !important; }\n';
+      const r = await ask(files);
+      assert(!r.eligible && /filter on the video/.test(r.reason), `blurred: ${JSON.stringify(r)}`);
+      return r.reason;
     });
 
     await test('HYBRID', 'if the fast result does not match the browser (a deliberately flipped video), the check catches it and the normal renderer produces the video', async () => {

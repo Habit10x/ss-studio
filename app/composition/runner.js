@@ -276,11 +276,13 @@ const hyb = (() => {
     }
     return hash(s);
   };
+  // elements whose pixels the style fingerprint cannot see: a template with one is never fingerprinted as "unchanged"
+  const blind = () => !!stageEl().querySelector('canvas, svg, video, iframe, object, embed');
   const structural = () => {
     const st = stageEl();
     const out = [];
     if (frame.tagName !== 'IMG') out.push('the source frame is not an image');
-    if (st.querySelector('canvas, svg, video, iframe, object, embed')) out.push('the template uses canvas, svg, video, iframe or embed elements');
+    if (blind()) out.push('the template uses canvas, svg, video, iframe or embed elements');
     for (const el of chain()) {
       if (el.children.length !== 1) out.push('the video window holds other content');
       for (const n of el.childNodes) if (n.nodeType === 3 && n.textContent.trim()) out.push('the video window holds text');
@@ -288,9 +290,19 @@ const hyb = (() => {
     return out;
   };
   // things that would change the video picture in ways FFmpeg does not reproduce
+  // a filter whose every function is a no-op (templates often animate between "blur(0px) brightness(1)" and a real blur)
+  const NOOP = { blur: 0, brightness: 1, contrast: 1, saturate: 1, opacity: 1, grayscale: 0, sepia: 0, invert: 0, 'hue-rotate': 0 };
+  const noFilter = (f) => {
+    if (!f || f === 'none') return true;
+    const rest = f.replace(/([a-z-]+)\(\s*([^)]*)\)/g, (m, fn, arg) => {
+      const v = parseFloat(arg) / (arg.trim().endsWith('%') ? 100 : 1);
+      return fn in NOOP && Number.isFinite(v) && Math.abs(v - NOOP[fn]) < 1e-6 ? '' : 'x';
+    });
+    return rest.trim() === '';
+  };
   const unsafe = (el) => {
     const cs = getComputedStyle(el);
-    if (cs.filter !== 'none' || cs.backdropFilter !== 'none') return 'a filter on the video';
+    if (!noFilter(cs.filter) || cs.backdropFilter !== 'none') return 'a filter on the video';
     if (cs.mixBlendMode !== 'normal') return 'a blend mode on the video';
     if (cs.clipPath !== 'none' || (cs.maskImage && cs.maskImage !== 'none')) return 'a clip-path or mask on the video';
     if (cs.boxShadow !== 'none') return 'a shadow on the video window';
@@ -301,19 +313,27 @@ const hyb = (() => {
     return '';
   };
   const render = async (i) => { await mod.renderAt(i / FPS, ctx); void stageEl().offsetHeight; };
+  // Per output frame: sigs = a number that changes whenever anything but the video picture changes, src = which source frame the
+  // engine shows, lay = whether FFmpeg can reproduce the video's treatment at that frame (no filter, blend, rotation ...). Frames
+  // that FFmpeg cannot build are not a reason to reject the template: the browser draws just those.
   async function probe(total) {
     const problems = new Set(structural());
+    const reasons = new Set();
     const sigs = new Array(total);
+    const src = new Array(total);
+    const lay = new Array(total);
     frame.src = GIF_CLEAR;
     try { await frame.decode(); } catch { /* a 1x1 placeholder */ }
     for (let i = 0; i < total; i++) {
-      if (sourceFrameIndex(segments, i / FPS, frameCount, FPS) !== Math.min(i, frameCount - 1)) problems.add('the template changes the order or speed of the source video');
+      src[i] = sourceFrameIndex(segments, i / FPS, frameCount, FPS);
       await render(i);
-      for (const el of [frame, ...chain()]) { const u = unsafe(el); if (u) problems.add(u); }
+      let ok = 1;
+      for (const el of [frame, ...chain()]) { const u = unsafe(el); if (u) { reasons.add(u); ok = 0; } }
+      lay[i] = ok;
       sigs[i] = signature();
     }
     currentIdx = -1;
-    return { sigs, problems: [...problems] };
+    return { sigs, src, lay, problems: [...problems], reasons: [...reasons], blind: blind() };
   }
   // where the video is shown at frame i, in stage pixels (only for frames the engine wants to build from layers)
   async function geometryAt(i) {

@@ -12,7 +12,7 @@ import { rendiEnabled } from './rendi.js';
 import { RenderError, CancelledError } from './errors.js';
 import { moveFileAtomic, redactUrl } from './store.js';
 import { spoolFrames, spoolSelected, extractFrame, buildAudioPlan, startEncoder, verifyOutput, frameName, chooseEncoder, probeMedia } from './ffmpeg.js';
-import { planHybrid, pickSamples, sourceFramesNeeded, captureHybridInputs, captureChangingFrames, composeHybrid, verifyHybrid } from './hybrid.js';
+import { planHybrid, pickSamples, sourceFramesNeeded, captureHybridInputs, browserJobs, captureBrowserFrames, composeHybrid, prepareVerify, verifyHybrid } from './hybrid.js';
 
 // ---------------------------------------------------------------- browser lifecycle
 let browserPromise = null;
@@ -175,19 +175,35 @@ const noopLog = () => {};
  * Tries the hybrid renderer (see hybrid.js). Returns { ok: true, ... } with the finished MP4 at tmpOut, or { ok: false } after
  * logging why, in which case the caller renders the normal way. A hybrid result that does not match the browser is discarded.
  */
-async function attemptHybrid({ page, contexts, info, totalFrames, total, frameCount, source, audioPlan, o, framesDir, workDir, tmpOut, layout, log, signal, onProgress, encoderMode, quality }) {
-  const plan = await planHybrid(page, { totalFrames });
-  if (!plan.ok) { log('info', `Fast renderer not used: ${plan.reason}`); return { ok: false }; }
-  const browserFrames = plan.changing.reduce((n, [c, d]) => n + d - c, 0);
-  log('info', `Fast renderer: ${plan.statics.length} steady stretch(es) cover ${Math.round(plan.coverage * 100)}% of the frames; the other ${browserFrames} frames are drawn by the browser (looked at the template in ${(plan.probeMs / 1000).toFixed(1)}s)`);
+async function attemptHybrid({ page, browser, comp, token, blocked, contexts, info, totalFrames, total, frameCount, source, audioPlan, o, framesDir, workDir, tmpOut, layout, log, signal, onProgress, encoderMode, quality }) {
+  const plan = await planHybrid(page, { totalFrames, frameCount, sourceSize: source.meta });
+  if (!plan.ok) { log('info', `Fast renderer not used: ${plan.reason}`); return { ok: false, probe: plan.probe }; }
+  const kinds = Object.entries(plan.kinds).filter(([, n]) => n).map(([k, n]) => `${n} ${{ layer: 'layered', const: 'repeated', hidden: 'picture-only' }[k]}`).join(', ');
+  log('info', `Fast renderer: ${plan.statics.length} steady stretch(es) (${kinds}) cover ${Math.round(plan.coverage * 100)}% of the frames; the other ${plan.browserFrames} frames are drawn by the browser (looked at the template in ${(plan.probeMs / 1000).toFixed(1)}s)`);
   const cdp = await contexts[0].newCDPSession(page);
   const hdir = path.join(workDir, 'hybrid');
+  let prep = null;
   try {
     const samples = pickSamples(plan);
     // decoding the source for the browser's own frames and capturing the layers are independent: do them at the same time
+    const tStep = [performance.now()];
     const [, files] = await Promise.all([spoolSelected(source.path, source.meta, framesDir, sourceFramesNeeded(plan, frameCount, samples), { signal }), captureHybridInputs({ page, cdp, plan, dir: hdir, signal })]);
+    tStep.push(performance.now());
     onProgress({ phase: 'render', frame: 0, total: totalFrames });
-    await captureChangingFrames({ page, cdp, plan, dir: path.join(hdir, 'full'), frameCount, signal });
+    // the frames only the browser can draw (animations, and one frame of each repeated stretch): on several pages when there are many
+    const jobs = browserJobs({ plan, files, dir: hdir });
+    const workers = [{ page, cdp }];
+    const wanted = Math.max(1, Math.min(o.pages ?? PERF.pages, Math.floor(jobs.length / 12)));
+    if (wanted > 1) {
+      const extra = await Promise.allSettled(Array.from({ length: wanted - 1 }, () => openPage(browser, comp, token, () => {}, blocked)));
+      for (const r of extra) {
+        if (r.status !== 'fulfilled') continue;
+        contexts.push(r.value.context);
+        if (r.value.info.totalFrames === totalFrames) workers.push({ page: r.value.page, cdp: await r.value.context.newCDPSession(r.value.page) });
+      }
+    }
+    await captureBrowserFrames({ workers, jobs, dir: hdir, signal });
+    tStep.push(performance.now());
     // the template's layout checks (text outside the picture, declared overlaps), at its own checkpoints
     for (const c of info.checkpoints) {
       await page.evaluate((k) => window.__runner.hybrid.prepare(k), Math.round(c.t * VIDEO.fps));
@@ -198,6 +214,9 @@ async function attemptHybrid({ page, contexts, info, totalFrames, total, frameCo
     if (choice.note) log('warn', choice.note);
     if (choice.encoder.gpu) log('info', `Encoding on the GPU (${choice.encoder.label})`);
     const drawnAt = performance.now();
+    // the browser is idle while FFmpeg encodes: draw the check's reference frames meanwhile (they do not need the finished MP4)
+    prep = prepareVerify({ page, cdp, samples, dir: path.join(hdir, 'verify'), signal });
+    prep.catch(() => {});
     const compose = (remote) => composeHybrid({ plan, files, changingDir: path.join(hdir, 'full'), source, outFile: tmpOut, total, totalFrames, audioPlan, video: choice.encoder, threads: o.encoderThreads ?? PERF.encoderThreads, signal, remote, onProgress: (f) => onProgress({ phase: 'render', frame: Math.min(f, totalFrames), total: totalFrames }) });
     const useRendi = PERF.ffmpegBackend !== 'local' && rendiEnabled();
     if (PERF.ffmpegBackend === 'rendi' && !rendiEnabled()) log('warn', 'RENDER_FFMPEG=rendi but RENDI_API_KEY is not set: encoding on this computer');
@@ -217,15 +236,19 @@ async function attemptHybrid({ page, contexts, info, totalFrames, total, frameCo
     if (!remoteStats) await compose(false);
     const encodedAt = performance.now();
     onProgress({ phase: 'verify', frame: totalFrames, total: totalFrames });
-    const v = await verifyHybrid({ page, cdp, outFile: tmpOut, samples, dir: path.join(hdir, 'verify'), signal });
-    if (!v.ok) { log('warn', `The fast render did not match the browser's own render (similarity ${v.worst.toFixed(4)} at its worst, up to ${v.worstGap.toFixed(4)} below what a normal render reaches); rendering the normal way instead`); if (process.env.RENDER_HYBRID_DEBUG !== '1') await fs.rm(tmpOut, { force: true }); return { ok: false }; }
+    const prepared = await prep;
+    const sec = (a, b) => ((b - a) / 1000).toFixed(1);
+    log('info', `Fast renderer steps: source pictures + layers ${sec(tStep[0], tStep[1])}s, ${jobs.length} browser frames on ${workers.length} page(s) ${sec(tStep[1], tStep[2])}s, FFmpeg ${sec(drawnAt, encodedAt)}s`);
+    const v = await verifyHybrid({ page, cdp, outFile: tmpOut, samples, dir: path.join(hdir, 'verify'), signal, prepared });
+    if (!v.ok) { log('warn', `The fast render did not match the browser's own render (similarity ${v.worst.toFixed(4)} at its worst, up to ${v.worstGap.toFixed(4)} below what a normal render reaches); rendering the normal way instead`); if (process.env.RENDER_HYBRID_DEBUG !== '1') await fs.rm(tmpOut, { force: true }); return { ok: false, probe: plan.probe }; }
     log('info', `Fast render verified against the browser on ${v.results.length} frames: never more than ${Math.max(0, v.worstGap).toFixed(4)} below what a normal render reaches (lowest similarity ${v.worst.toFixed(4)})`);
     return { ok: true, choice, plan, verify: v, drawnAt, encodedAt };
   } catch (e) {
+    await prep?.catch(() => {}); // the page is used again by the normal renderer: let the check's drawing finish first
     if (e instanceof CancelledError || signal?.aborted) throw e;
     log('warn', `The fast renderer could not be used (${firstLine(e)}); rendering the normal way instead`);
     await fs.rm(tmpOut, { force: true }).catch(() => {});
-    return { ok: false };
+    return { ok: false, probe: plan.probe };
   } finally { if (process.env.RENDER_HYBRID_DEBUG === '1') { const keep = path.join(workDir, '..', 'hybrid-debug'); await fs.rm(keep, RM_RETRY_HYBRID).catch(() => {}); await fs.cp(hdir, keep, { recursive: true }).catch(() => {}); if (await fs.stat(tmpOut).then(() => true, () => false)) await fs.copyFile(tmpOut, path.join(keep, 'hybrid-output.mp4')); log('info', `Hybrid debug files kept in ${keep}`); } else await fs.rm(hdir, RM_RETRY_HYBRID).catch(() => {}); }
 }
 const RM_RETRY_HYBRID = { recursive: true, force: true, maxRetries: 12, retryDelay: 250 };
@@ -252,7 +275,7 @@ const drawError = (e, i) => {
  * frame: pages take small batches of consecutive frames from a shared counter, finished frames wait in a bounded
  * buffer, and ONE writer hands them to the encoder strictly in order. The output is the same as drawing them one by one.
  */
-async function drawParallel({ workers, totalFrames, batch, quality, shot: shotOpt, signal, encoder, onProgress, checkpointAt, layout, prof }) {
+async function drawParallel({ workers, totalFrames, batch, quality, shot: shotOpt, signal, encoder, onProgress, checkpointAt, layout, prof, reuse }) {
   const windowFrames = workers.length * batch * 2; // frames claimed but not yet written: bounds memory
   let nextStart = 0;
   let written = 0;
@@ -273,6 +296,7 @@ async function drawParallel({ workers, totalFrames, batch, quality, shot: shotOp
       for (let i = start; i < end; i++) {
         if (signal?.aborted) throw new CancelledError();
         if (failure) return;
+        if (reuse?.[i]) continue; // a repeat of the frame before: the writer sends that one again
         const t1 = performance.now();
         const fr = await w.page.evaluate((n) => window.__runner.renderFrame(n), i).catch((e) => { throw drawError(e, i); });
         if (checkpointAt.has(i)) {
@@ -289,10 +313,16 @@ async function drawParallel({ workers, totalFrames, batch, quality, shot: shotOp
     }
   };
   const write = async () => {
+    let held = null;
     for (let i = 0; i < totalFrames; i++) {
-      while (!ready.has(i)) { if (failure) return; await changed(); }
-      const buf = ready.get(i);
-      ready.delete(i);
+      let buf;
+      if (reuse?.[i]) buf = held;
+      else {
+        while (!ready.has(i)) { if (failure) return; await changed(); }
+        buf = ready.get(i);
+        ready.delete(i);
+        held = buf;
+      }
       const tw = performance.now();
       await encoder.write(buf);
       prof.write += performance.now() - tw;
@@ -306,6 +336,45 @@ async function drawParallel({ workers, totalFrames, batch, quality, shot: shotOp
 }
 // fs.rm retries EBUSY / EPERM / ENOTEMPTY itself, which matters on Windows while antivirus or a dying process holds a file
 const RM_RETRY = { recursive: true, force: true, maxRetries: 12, retryDelay: 250 };
+
+/**
+ * Frames that do not need drawing again. The template look (its style fingerprint, which excludes the video picture) and the
+ * source frame shown are the same as in the frame before, so the browser would produce the same picture. This is not taken on
+ * trust: the first and the last frame of every such stretch are really drawn and must be byte-identical, otherwise that stretch
+ * is drawn frame by frame as usual. A template with canvas, svg, video or iframe (whose pixels the fingerprint cannot see) is
+ * never skipped, nor is a layout-check frame. Returns { reuse: Uint8Array | null, skipped }.
+ */
+async function planReuse({ page, cdp, probe, totalFrames, checkpointAt, quality, shot, enabled, log, signal }) {
+  const none = { reuse: null, skipped: 0 };
+  if (!enabled) return none;
+  try {
+    const p = probe || await page.evaluate((n) => window.__runner.hybrid.probe(n), totalFrames);
+    if (!p || p.blind) return none;
+    const { sigs, src } = p;
+    const reuse = new Uint8Array(totalFrames);
+    let skipped = 0;
+    const draw = async (i) => { await page.evaluate((n) => window.__runner.renderFrame(n), i); return capture(cdp, quality, shot); };
+    for (let a = 0; a < totalFrames;) {
+      let b = a + 1;
+      while (b < totalFrames && sigs[b] === sigs[a] && src[b] === src[a]) b++;
+      if (b - a >= HYBRID_MIN_REPEAT) {
+        if (signal?.aborted) throw new CancelledError();
+        const first = await draw(a);
+        const last = await draw(b - 1);
+        if (first.equals(last)) {
+          for (let i = a + 1; i < b; i++) if (!checkpointAt.has(i)) { reuse[i] = 1; skipped++; }
+        } else log('warn', `Frames ${a}-${b - 1} looked identical but are not byte-identical; drawing them one by one`);
+      }
+      a = b;
+    }
+    return skipped ? { reuse, skipped } : none;
+  } catch (e) {
+    if (e instanceof CancelledError || signal?.aborted) throw e;
+    log('warn', `Could not look for repeated frames (${firstLine(e)}); drawing every frame`);
+    return none;
+  }
+}
+const HYBRID_MIN_REPEAT = 6;
 
 /**
  * Full render of one video.
@@ -390,9 +459,10 @@ async function renderVideoOnce(o) {
     const audio = buildAudioPlan(audioPlan);
     log('info', `Rendering ${totalFrames} frames (${total.toFixed(2)}s), ${audio.mixed} audio track(s) mixed${quality === 'preview' ? ', preview quality' : ''}`);
 
+    let probe = null; // what the fast renderer learned about the template (reused below to skip repeated frames)
     if (wantHybrid) {
-      const h = await attemptHybrid({ page, contexts, info, totalFrames, total, frameCount, source, audioPlan, o, framesDir, workDir, tmpOut, layout, log, signal, onProgress, encoderMode: o.encoder ?? PERF.encoder, quality });
-      if (h.ok) { hybrid = h; choice = h.choice; mark.drawn = h.drawnAt; mark.encoded = h.encodedAt; } else { await spoolAll(); mark.decoded = performance.now(); mark.ready = mark.decoded; }
+      const h = await attemptHybrid({ page, browser, comp, token, blocked, contexts, info, totalFrames, total, frameCount, source, audioPlan, o, framesDir, workDir, tmpOut, layout, log, signal, onProgress, encoderMode: o.encoder ?? PERF.encoder, quality });
+      if (h.ok) { hybrid = h; choice = h.choice; mark.drawn = h.drawnAt; mark.encoded = h.encodedAt; } else { probe = h.probe || null; await spoolAll(); mark.decoded = performance.now(); mark.ready = mark.decoded; }
     }
     if (!hybrid) {
     choice = await chooseEncoder(o.encoder ?? PERF.encoder, quality);
@@ -403,7 +473,9 @@ async function renderVideoOnce(o) {
     const checkpointAt = new Map(info.checkpoints.map((c) => [Math.round(c.t * VIDEO.fps), c.name]));
     const batch = o.batchFrames ?? PERF.batchFrames;
     workers = [{ page, cdp }];
-    const wanted = Math.max(1, Math.min(o.pages ?? PERF.pages, Math.ceil(totalFrames / batch)));
+    const { reuse, skipped } = await planReuse({ page, cdp, probe, totalFrames, checkpointAt, quality, shot: shotOpt, enabled: o.dedupe ?? PERF.dedupe, log, signal });
+    if (skipped) log('info', `Repeated frames: ${skipped} of ${totalFrames} frames have the same look and the same source picture as the one before (checked on the first and last frame of each stretch), so they are not drawn again`);
+    const wanted = Math.max(1, Math.min(o.pages ?? PERF.pages, Math.ceil((totalFrames - skipped) / batch)));
     if (wanted > 1) {
       const seen = new Set();
       const dedupe = (lvl, msg) => { if (!seen.has(msg)) { seen.add(msg); log(lvl, msg); } };
@@ -417,10 +489,12 @@ async function renderVideoOnce(o) {
     }
     if (workers.length > 1) {
       log('info', `Drawing frames on ${workers.length} pages at once (batches of ${batch})`);
-      await drawParallel({ workers, totalFrames, batch, quality, shot: shotOpt, signal, encoder, onProgress, checkpointAt, layout, prof });
+      await drawParallel({ workers, totalFrames, batch, quality, shot: shotOpt, signal, encoder, onProgress, checkpointAt, layout, prof, reuse });
     } else {
+      let held = null;
       for (let i = 0; i < totalFrames; i++) {
         if (signal?.aborted) throw new CancelledError();
+        if (reuse?.[i]) { await encoder.write(held); onProgress({ phase: 'render', frame: i + 1, total: totalFrames }); continue; }
         const t1 = performance.now();
         const fr = await page.evaluate((n) => window.__runner.renderFrame(n), i).catch((e) => { throw drawError(e, i); });
         if (checkpointAt.has(i)) {
@@ -430,6 +504,7 @@ async function renderVideoOnce(o) {
         const t2 = performance.now();
         const shot = await capture(cdp, quality, shotOpt);
         const t3 = performance.now();
+        held = shot;
         await encoder.write(shot);
         prof.frame += t2 - t1; prof.capture += t3 - t2; prof.write += performance.now() - t3; prof.bytes += shot.length;
         if (fr?.ms) { prof.apply += fr.ms.apply; prof.render += fr.ms.render; prof.settle += fr.ms.settle; }
@@ -459,7 +534,7 @@ async function renderVideoOnce(o) {
     layoutWarnings.forEach((w) => log('warn', w.message));
     const timings = summarise(mark, prof, totalFrames, workers.length || 1);
     log('info', `Time: decode ${timings.seconds.decode}s, browser+assets ${timings.seconds.browserAndAssets}s, draw ${timings.seconds.draw}s, encode ${timings.seconds.encodeFinish}s, verify ${timings.seconds.verify}s; per frame ${timings.msPerFrame.runTemplate} ms template, ${timings.msPerFrame.waitForPaint} ms paint wait, ${timings.msPerFrame.screenshot} ms screenshot (${Math.round(timings.screenshotBytesPerFrame / 1024)} KB), ${timings.msPerFrame.feedEncoder} ms encoder feed`);
-    return { outFile, info: verify.info, totalFrames, duration: total, layoutWarnings, blockedRequests: blocked, warnings: [...(info.warnings || []), ...ev.warnings], ms: Math.round(performance.now() - t0), segments: info.segments, pages: workers.length || 1, encoder: choice.encoder.label, engine: hybrid ? 'hybrid' : 'universal', hybrid: hybrid ? { coverage: hybrid.plan.coverage, steadyStretches: hybrid.plan.statics.length, worstSimilarity: hybrid.verify.worst } : null, timings };
+    return { outFile, info: verify.info, totalFrames, duration: total, layoutWarnings, blockedRequests: blocked, warnings: [...(info.warnings || []), ...ev.warnings], ms: Math.round(performance.now() - t0), segments: info.segments, pages: workers.length || 1, encoder: choice.encoder.label, engine: hybrid ? 'hybrid' : 'universal', hybrid: hybrid ? { coverage: hybrid.plan.coverage, steadyStretches: hybrid.plan.statics.length, kinds: hybrid.plan.kinds, browserFrames: hybrid.plan.browserFrames, worstSimilarity: hybrid.verify.worst } : null, timings };
   } catch (e) {
     // Wait for FFmpeg to really exit: on Windows a file it still holds cannot be deleted, which used to leave
     // output.tmp.mp4 behind after a cancel.
@@ -524,6 +599,34 @@ export async function renderStills(o) {
   }
 }
 
+
+/**
+ * Would the fast renderer build this template? Runs only its planning step (no frames, no encode): about a second for a short
+ * clip. Returns { eligible, coverage, reason, kinds, browserFrames, totalFrames }. Used by the publish check and the report script.
+ */
+export async function analyzeFastRender(o) {
+  const { template, config, inputs, params, source, assets, comp } = o;
+  const token = crypto.randomUUID();
+  const blocked = [];
+  let context;
+  try {
+    const frameCount = Math.max(1, source.normFrames || Math.round(source.meta.duration * VIDEO.fps));
+    const fonts = selectFonts(assets, template, config, token);
+    const payload = buildPayload({ token, template, config, inputs, params, frameCount, source, assets, fonts });
+    comp.register({ token, payload, templateJs: template.js, framesDir: null, frameProvider: async () => null, assetFiles: sessionAssetFiles(assets, config, fonts), ephemeral: true });
+    const browser = await getBrowser();
+    const opened = await openPage(browser, comp, token, o.log || noopLog, blocked);
+    context = opened.context;
+    const plan = await planHybrid(opened.page, { totalFrames: opened.info.totalFrames, frameCount, sourceSize: source.meta });
+    const totalFrames = opened.info.totalFrames;
+    return plan.ok
+      ? { eligible: true, coverage: plan.coverage, kinds: plan.kinds, browserFrames: plan.browserFrames, totalFrames }
+      : { eligible: false, coverage: plan.coverage ?? 0, reason: plan.reason, totalFrames };
+  } finally {
+    comp.drop(token);
+    await context?.close().catch(() => {});
+  }
+}
 
 /** Registers an ephemeral preview session (the sandboxed iframe loads the runner in preview mode). */
 export function registerPreviewSession({ template, config, inputs, params, source, assets, comp, previewFile }) {

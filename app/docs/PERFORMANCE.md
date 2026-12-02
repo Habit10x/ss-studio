@@ -57,7 +57,7 @@ A blank page already costs about 35 ms: that is the fixed price of a frame (the 
 | **Hybrid renderer** (section 3) | **245 s → 63 s on the 63 s creative (3.9×); 20 s creative 75 s → 25 s (3.0×); 0 MB of temporary frames** | Default (`RENDER_ENGINE=auto`) for templates it can reproduce |
 | Inside the hybrid renderer: scale the video in YUV, not RGB | 14.3 s → 2.8 s per 600 frames for that step (5×) | Kept |
 | Inside the hybrid renderer: compose in the source's own YUV | removes the RGB round trip; only used when it gives the same colours | Kept (see conditions) |
-| Inside the hybrid renderer: x264 `fast` instead of `medium` | 11 % quicker; whole-video SSIM 0.99721 vs 0.99725; same file size | Kept for the hybrid renderer only |
+| Inside the hybrid renderer: x264 `fast` instead of `medium` | 11 % quicker; whole-video SSIM 0.99721 vs 0.99725; same file size | Superseded by `veryfast` (section 8) |
 | Verification samples 8 frames | 5 s on the 63 s creative | Kept: it is the safety net |
 
 Removing the one-screen-refresh wait before each capture was **not** done: it exists because without it about 1 fresh render in 3 differed by a few thousand pixels (found in phase 0). The hybrid renderer avoids the wait for almost every frame instead.
@@ -85,15 +85,20 @@ Result on the 63 s creative:
 
 Quality, hybrid MP4 against normal MP4, frame by frame (`suite-hybrid`): **mean SSIM 0.998 over every frame, worst single frame 0.960** (a detail-heavy test pattern; the normal renderer itself scores only 0.967–0.980 against the browser's lossless frames because of H.264). Frames with only graphics (the call-to-action) are **identical** (SSIM 1.000). Frame count, duration, format and sound are identical; the sound matches the normal render sample for sample, so it is in sync. Text, typography and transitions come from the browser in both paths.
 
-### Which templates qualify
+### Which frames the fast renderer builds (decided per frame, not per template)
 
-Eligible (`RENDER_ENGINE=auto` tries it, `universal` never does):
-* the source video sits in one container that only scales, moves and rounds its corners (`transform` scale/translate, `border-radius`, `overflow: hidden`), with `object-fit: cover` or `fill`, centred;
-* text and graphics are separate elements painted in front of or behind that container;
-* the source plays straight through (no freeze, rewind or speed change);
-* at least 40 % of the frames are steady.
+The probe looks at every frame of the template without taking screenshots and records, for each: a fingerprint of the look (everything except the video picture), which source frame is shown, and whether the video's treatment is something FFmpeg can reproduce. Stretches of frames with the same look become one of:
 
-Not eligible (the normal renderer is used, with the reason in the job log, for example "Fast renderer not used: a filter on the video"): filters, blend modes, backdrop blur, shadows, borders or backgrounds on the video or its window; rotation or skew; a partly transparent video; canvas, SVG, video, iframe or embed elements in the stage; more than one clipping container; a video window not on whole pixels; freeze-and-rewind templates. **T03 is not eligible** (it blurs the video and rewinds). **T01 and T02 are.**
+| Stretch | When | What happens |
+|---|---|---|
+| **layered** | the source plays forward at normal speed (from any start frame, so a replay after a rewind counts) in one window that only scales, moves and rounds its corners (`object-fit: cover` or `fill`, centred, no filter / blend / shadow / border / background / rotation / partial opacity) | the browser draws behind / in front / mask once; FFmpeg decodes, scales, masks and layers the footage; only the part of the front layer that has pixels is blended |
+| **repeated** | same look **and** same source frame for at least 6 frames (a freeze, a pause, a blur held on a frozen frame, the call-to-action over the held last frame) | the browser draws one real frame, FFmpeg repeats it: nothing to decode or composite, any effect on the video is fine |
+| **picture-only** | the video is not shown | one picture, repeated |
+| everything else | animations, rewinds, speed changes, a filter while the video plays | the browser draws each frame as before |
+
+At least 40 % of the frames must be steady, otherwise the normal renderer is used and the job log says why (for example "only 22% of the frames are steady (a filter on the video)"). A filter that does nothing (`blur(0px) brightness(1)`) counts as no filter. Still not eligible at all: canvas, svg, video, iframe or embed elements in the stage (the fingerprint cannot see their pixels); the source frame not an image; a video window with other content or text in it; more than one clipping container (those frames are then drawn by the browser); a window not on whole pixels (same).
+
+**T01, T02 and T03 all qualify** (96 %, 99 % and 84 % of the frames steady on the sample clip; `node scripts/hybrid-report.mjs` prints this for every template). The publish check in Template Studio shows the same verdict for a draft.
 
 Honest limits of the check: the template's look is fingerprinted through about 80 style properties plus text and image sources. A template that changes something that fingerprint cannot see would be caught only by the sampled-frame comparison (at most 8 frames).
 
@@ -108,7 +113,9 @@ On this laptop the hybrid run is **encode-bound**: 46.7 s of the 63 s are FFmpeg
 | Setting | Meaning |
 |---|---|
 | `RENDER_ENGINE=auto` (default) / `universal` / `hybrid` | try the hybrid renderer (verified, with fallback) / never / same as auto |
-| `RENDER_X264_PRESET` | x264 preset for both renderers (default: `medium` normal, `fast` hybrid) |
+| `RENDER_X264_PRESET` | x264 preset for both renderers (default: `medium` normal, `veryfast` hybrid) |
+| `RENDER_DEDUPE=0` | draw every frame in the normal renderer (default: frames with the same look and source picture as the one before are not drawn again) |
+| `RENDER_HYBRID_CROP=0` | blend the whole front layer instead of only its non-transparent rectangle |
 | `RENDER_PAGES`, `RENDER_BATCH_FRAMES`, `RENDER_ENCODER`, `RENDER_PREFETCH`, `RENDER_CAPTURE`, `RENDER_JPEG_QUALITY` | see the README |
 | `RENDER_HYBRID_DEBUG=1` | keep the hybrid renderer's pictures and FFmpeg command for inspection |
 
@@ -124,4 +131,29 @@ To reproduce this report on any computer: `node scripts/bench-60s.mjs --variants
 * **Railway benchmark**: not run (no access from this PC).
 * **macOS**: the engine is the same, but nothing here was run on a Mac.
 * **GPU drawing**: measured, 15–30 % faster, but not enabled (driver-dependent picture).
-* **Parallel stretches** (several FFmpeg compose runs at once) and hardware decoding were not tried.
+* **Parallel stretches** (several FFmpeg compose runs at once) and hardware decoding were not tried (see section 8 for why slice-parallel encoding was left out).
+
+## 8. Second round: frame classes, repeated frames, `veryfast`
+
+Measured on the same laptop (2 cores / 4 threads); sources are 1080 x 1920 clips looped from `samples/portrait.mp4`; "normal" = `RENDER_ENGINE=universal`.
+
+| What | Result |
+|---|---|
+| **T03 (freeze, blur, rewind, replay) in the fast renderer** (8 s clip, 450 frames) | before: not eligible, normal renderer 87 s. Now: 80 % of the frames steady (2 layered, 2 repeated stretches), the other 92 frames drawn by the browser, **29-32 s** (about 2.8x). Mean SSIM against the normal render 0.9972, worst frame 0.9786, sound identical sample for sample |
+| **T01 call-to-action as a repeated stretch** (8 s clip) | the 88 call-to-action frames are one browser frame repeated; whole render 16.8 s vs 54.6 s normal; mean SSIM 0.9976 against the normal render (as before) |
+| **Normal renderer skips repeated frames** (T01, 270 frames, A/B twice) | 88 frames skipped; draw stage 28.2 / 27.4 s -> 24.0 / 23.5 s (**about 13 % faster**, not 33 %: the repeated frames were the cheap ones, with no source picture to load); output **byte-identical** to drawing every frame |
+| **x264 `veryfast` in the fast renderer** (T01, 20 s, 690 frames) | FFmpeg step 14.2 s -> 8.6 s (**-39 %**), whole render 21.8 s -> 16.3 s; mean SSIM against the normal render 0.99752 (medium) / 0.99748 (fast) / **0.99700 (veryfast)** / 0.99747 (superfast); file 7.23 MB (fast) -> 6.46 MB (veryfast), superfast 11.8 MB. Now the default for the fast renderer |
+| **GPU encode (Intel Quick Sync) in the fast renderer** (same clip) | FFmpeg step 8.0-8.6 s, i.e. no better than CPU `veryfast`, with a larger file (14.1 MB vs 10.9 MB). Section 2 found no gain either: with `veryfast` the CPU encoder is as quick on this laptop. The agent's speed test (`agent/tune.mjs`) is what switches GPU on; the server default stays CPU |
+
+What else changed in this round:
+
+* **Verification overlaps the encode.** The check's reference frames and quality yardstick no longer wait for the finished MP4, so on Rendi (where the server is idle during the encode) they cost nothing; the check now samples up to 10 frames, including the repeated stretches.
+* **Browser-drawn frames use several pages** when there are enough of them (one page per 12 frames, up to `RENDER_PAGES`).
+* **The publish check reports whether a draft qualifies**, and `scripts/hybrid-report.mjs` does the same for all templates.
+* The job log gets a `Fast renderer steps:` line (source pictures + layers / browser frames / FFmpeg seconds).
+
+### Left out on purpose
+
+* **Slice-parallel encode** (cut one video into chunks, encode them at once, join with stream copy): with the cores of this laptop there is nothing to gain, batches already run several videos at once, and the saving only exists on 8+ core machines. Worth a measurement on a server first.
+* **Cross-video layer cache**: browser work is 1-2 s of a 20-60 s render.
+* **FFmpeg replicas of animations / filters on the playing video**: fidelity risk against Chromium for a gain of about 1 s on T01.

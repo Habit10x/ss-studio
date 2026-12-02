@@ -15,7 +15,8 @@ import { runProcess, normalizeFilter, spoolSelected, buildAudioPlan, encodeOutpu
 import { RenderError, CancelledError } from './errors.js';
 import { runOnRendi } from './rendi.js';
 
-export const HYBRID = { minRun: 10, minCoverage: 0.4, tolerance: 0.02, absoluteMin: 0.9, maxSamples: 8 };
+// minRun: shortest stretch worth building from layers; minConst: shortest stretch worth drawing once and repeating
+export const HYBRID = { minRun: 10, minConst: 6, minCoverage: 0.4, tolerance: 0.02, absoluteMin: 0.9, maxSamples: 10 };
 const FPS = VIDEO.fps;
 const CLIP = { x: 0, y: 0, width: VIDEO.width, height: VIDEO.height, scale: 1 };
 const shot = async (cdp) => Buffer.from((await cdp.send('Page.captureScreenshot', { format: 'png', optimizeForSpeed: true, clip: CLIP })).data, 'base64');
@@ -29,28 +30,80 @@ function visible(box) {
 }
 
 /**
- * Decides what to build from layers. Returns { ok, reason, statics: [{a, b, box, fit}], changing: [[c, d)], coverage, probeMs }.
- * `a..b` is a stretch of frames whose look is identical except for the video picture.
+ * The bounding box (even numbers, 2 px margin) of the non-transparent pixels of a layer picture, or null when it is unknown or
+ * covers most of the picture. Compositing only that rectangle costs far less than blending a full 1080x1920 layer on every frame.
  */
-export async function planHybrid(page, { totalFrames }) {
+async function alphaBox(file, signal) {
+  if (process.env.RENDER_HYBRID_CROP === '0') return null;
+  try {
+    const r = await runProcess(BIN.ffmpeg, ['-hide_banner', '-nostdin', '-v', 'info', '-loop', '1', '-framerate', '5', '-t', '1', '-i', file, '-vf', 'format=rgba,alphaextract,cropdetect=limit=0:round=2:skip=0:reset=0', '-f', 'null', '-'], { signal });
+    const m = [...String(r.stderr || '').matchAll(/crop=(\d+):(\d+):(\d+):(\d+)/g)].pop();
+    if (!m) return null;
+    const [w, h, x, y] = m.slice(1).map(Number);
+    if (w < 2 || h < 2) return null;
+    const x0 = Math.max(0, x - 2) & ~1; const y0 = Math.max(0, y - 2) & ~1;
+    const x1 = Math.min(VIDEO.width, (x + w + 2 + 1) & ~1); const y1 = Math.min(VIDEO.height, (y + h + 2 + 1) & ~1);
+    const box = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+    return box.w * box.h > VIDEO.width * VIDEO.height * 0.85 ? null : box;
+  } catch { return null; }
+}
+
+/**
+ * Decides which frames FFmpeg builds and which the browser draws. Every frame is classified on its own (the probe sees the
+ * look, the source frame shown and whether the video's treatment is something FFmpeg can reproduce), so a filter, a freeze or
+ * a rewind only affects its own frames, not the whole template. A stretch of frames with the same look is one of:
+ *   layer   the source plays forward at normal speed in a plain window: FFmpeg decodes, scales and masks it between two layers
+ *   const   the same source frame and the same look: the browser draws ONE frame, FFmpeg repeats it
+ *   hidden  the video is not shown: one picture, repeated
+ * Everything else is drawn by the browser frame by frame, exactly as before.
+ * Returns { ok, reason, statics: [{a, b, kind, box, vis, fit, src0}], changing: [[c, d)], coverage, probeMs, src, probe }.
+ */
+export async function planHybrid(page, { totalFrames, frameCount, sourceSize }) {
   const t0 = performance.now();
   const hyb = await page.evaluate(() => !!window.__runner.hybrid);
   if (!hyb) return { ok: false, reason: 'the page does not support it' };
-  const { sigs, problems } = await page.evaluate((n) => window.__runner.hybrid.probe(n), totalFrames);
-  if (problems.length) return { ok: false, reason: problems[0], problems };
+  const probe = await page.evaluate((n) => window.__runner.hybrid.probe(n), totalFrames);
+  const { sigs, src, lay, problems } = probe;
+  const reasons = [...probe.reasons];
+  // Enlarging a source (a 360x640 clip shown at 1080x1920) is not reproduced closely enough: Chromium and FFmpeg resample differently
+  // (measured: 0.968 similarity at best on a 3x enlargement, whatever the FFmpeg filter), so the quality check rejects the result
+  // AFTER the whole attempt. Do not start it: the browser draws those frames.
+  const enlarges = (box) => !!sourceSize && Math.max(box.w / sourceSize.width, box.h / sourceSize.height) > 1.02;
+  let enlargedSource = false;
+  const keep = { sigs, src, blind: probe.blind }; // the normal renderer reuses this to skip repeated frames
+  if (problems.length) return { ok: false, reason: problems[0], problems, probe: keep };
   const runs = [];
   let a = 0;
   for (let i = 1; i <= totalFrames; i++) if (i === totalFrames || sigs[i] !== sigs[a]) { runs.push([a, i]); a = i; }
   const statics = [];
-  for (const [s, e] of runs.filter(([s, e]) => e - s >= HYBRID.minRun)) {
+  for (const [s, e] of runs) {
+    if (e - s < HYBRID.minConst) continue;
     const g = await page.evaluate((i) => window.__runner.hybrid.geometryAt(i), s);
-    if (!g.ok) continue; // an animated or unsupported look at this stretch: the browser renders these frames
-    if (g.hidden) statics.push({ a: s, b: e, box: null });
-    else {
-      const v = visible(g.box);
-      if (v.w >= 2 && v.h >= 2) statics.push({ a: s, b: e, box: g.box, vis: v, fit: g.fit });
+    if (g.ok && g.hidden) { statics.push({ a: s, b: e, kind: 'hidden', box: null }); continue; }
+    // stretches that keep the same source frame
+    const consts = [];
+    for (let j = s; j < e;) { let k = j + 1; while (k < e && src[k] === src[j]) k++; if (k - j >= HYBRID.minConst) consts.push([j, k]); j = k; }
+    for (const [ca, cb] of consts) statics.push({ a: ca, b: cb, kind: 'const', box: null });
+    if (!g.ok) continue; // an unsupported window here: the browser draws what is not constant
+    const v = visible(g.box);
+    if (v.w < 2 || v.h < 2) continue;
+    if (enlarges(g.box)) { enlargedSource = true; continue; }
+    // in the gaps between them, stretches where the source plays forward one frame per frame (from any start; the end is held)
+    const gaps = [];
+    let cursor = s;
+    for (const [ca, cb] of consts) { if (ca > cursor) gaps.push([cursor, ca]); cursor = cb; }
+    if (cursor < e) gaps.push([cursor, e]);
+    for (const [ga, gb] of gaps) {
+      for (let j = ga; j < gb;) {
+        if (!lay[j]) { j++; continue; }
+        let k = j + 1;
+        while (k < gb && lay[k] && src[k] === Math.min(src[j] + (k - j), frameCount - 1)) k++;
+        if (k - j >= HYBRID.minRun) statics.push({ a: j, b: k, kind: 'layer', box: g.box, vis: v, fit: g.fit, src0: src[j] });
+        j = k;
+      }
     }
   }
+  statics.sort((x, y) => x.a - y.a);
   const covered = statics.reduce((n, r) => n + (r.b - r.a), 0);
   const coverage = covered / totalFrames;
   const changing = [];
@@ -58,28 +111,35 @@ export async function planHybrid(page, { totalFrames }) {
   for (const r of statics) { if (r.a > cursor) changing.push([cursor, r.a]); cursor = r.b; }
   if (cursor < totalFrames) changing.push([cursor, totalFrames]);
   const probeMs = Math.round(performance.now() - t0);
-  if (!statics.some((r) => r.box)) return { ok: false, reason: 'no stretch with a steady video window', coverage, probeMs };
-  if (coverage < HYBRID.minCoverage) return { ok: false, reason: `only ${Math.round(coverage * 100)}% of the frames are steady`, coverage, probeMs };
-  return { ok: true, statics, changing, coverage, probeMs, runs: runs.length };
+  const kinds = { layer: 0, const: 0, hidden: 0 };
+  for (const r of statics) kinds[r.kind]++;
+  if (enlargedSource) reasons.unshift(`the source video is smaller than the window it is shown in (${sourceSize.width}x${sourceSize.height}), so it is enlarged and only the browser reproduces that exactly; a larger source video renders faster`);
+  const why = reasons.length ? ` (${reasons.slice(0, 2).join(', ')})` : '';
+  if (!statics.length) return { ok: false, reason: `no steady stretch${why}`, coverage, probeMs, probe: keep };
+  if (coverage < HYBRID.minCoverage) return { ok: false, reason: `only ${Math.round(coverage * 100)}% of the frames are steady${why}`, coverage, probeMs, probe: keep };
+  return { ok: true, statics, changing, coverage, probeMs, runs: runs.length, src, kinds, browserFrames: totalFrames - covered, probe: keep };
 }
 
-/** Frames whose source picture the browser path needs: the changing ones, plus anything the checks sample. */
+/** Source frames the browser path needs: the animated frames, one frame of each constant stretch, and anything the checks sample. */
 export const sourceFramesNeeded = (plan, frameCount, extra = []) => {
-  const out = new Set(extra.map((i) => Math.min(i, frameCount - 1)));
-  for (const [c, d] of plan.changing) for (let i = c; i < d; i++) out.add(Math.min(i, frameCount - 1));
+  const at = (i) => Math.min(plan.src[i], frameCount - 1);
+  const out = new Set(extra.map(at));
+  for (const [c, d] of plan.changing) for (let i = c; i < d; i++) out.add(at(i));
+  for (const r of plan.statics) if (r.kind === 'const') out.add(at(r.a));
   return [...out].sort((x, y) => x - y);
 };
 
-/** Captures the layers of every steady stretch and the browser's own frames for the changing ones. Returns file paths. */
+/** Captures the layers of every layered stretch (and the picture of every hidden one). Returns one entry per stretch; constant ones are filled by browserJobs. */
 export async function captureHybridInputs({ page, cdp, plan, dir, signal, onStep }) {
   await fs.mkdir(dir, { recursive: true });
   const files = [];
   for (let k = 0; k < plan.statics.length; k++) {
     if (signal?.aborted) throw new CancelledError();
     const r = plan.statics[k];
-    await page.evaluate((i) => window.__runner.hybrid.prepare(i), r.a);
     const f = {};
-    if (r.box) {
+    if (r.kind === 'const') { files.push(f); continue; }
+    await page.evaluate((i) => window.__runner.hybrid.prepare(i), r.a);
+    if (r.kind === 'layer') {
       for (const kind of ['below', 'above', 'mask']) {
         await page.evaluate((kd) => window.__runner.hybrid.show(kd), kind);
         if (kind === 'above') await cdp.send('Emulation.setDefaultBackgroundColorOverride', { color: { r: 0, g: 0, b: 0, a: 0 } });
@@ -88,6 +148,7 @@ export async function captureHybridInputs({ page, cdp, plan, dir, signal, onStep
         f[kind] = path.join(dir, `run${k}-${kind}.png`);
         await fs.writeFile(f[kind], png);
       }
+      f.aboveBox = await alphaBox(f.above, signal);
     } else {
       await page.evaluate(() => window.__runner.hybrid.show('hiddenVideo'));
       f.full = path.join(dir, `run${k}-full.png`);
@@ -100,19 +161,34 @@ export async function captureHybridInputs({ page, cdp, plan, dir, signal, onStep
   return files;
 }
 
-/** The browser path for the frames that animate: their full frames, named by frame number. */
-export async function captureChangingFrames({ page, cdp, plan, dir, frameCount, signal, onFrame }) {
-  await fs.mkdir(dir, { recursive: true });
-  await page.evaluate(() => window.__runner.hybrid.show('normal'));
-  let n = 0;
-  for (const [c, d] of plan.changing) {
-    for (let i = c; i < d; i++) {
-      if (signal?.aborted) throw new CancelledError();
-      await page.evaluate((k) => window.__runner.renderFrame(k), i).catch((e) => { throw new RenderError('TEMPLATE_ERROR', `renderAt failed at frame ${i}: ${String(e.message).split('\n')[0]}`); });
-      await fs.writeFile(path.join(dir, `${pad6(i)}.png`), await shot(cdp));
-      onFrame?.(++n);
+/**
+ * The frames the browser must draw completely (its own render, video included): every animated frame, named by frame number in
+ * `<dir>/full`, and the first frame of each constant stretch (`files[k].full`). Returns [{ i, file }].
+ */
+export function browserJobs({ plan, files, dir }) {
+  const jobs = [];
+  for (const [c, d] of plan.changing) for (let i = c; i < d; i++) jobs.push({ i, file: path.join(dir, 'full', `${pad6(i)}.png`) });
+  plan.statics.forEach((r, k) => { if (r.kind === 'const') { files[k].full = path.join(dir, `run${k}-full.png`); jobs.push({ i: r.a, file: files[k].full }); } });
+  return jobs;
+}
+
+/** Draws the jobs on one or several pages (a frame is a pure function of its number, so any page can draw any frame). */
+export async function captureBrowserFrames({ workers, jobs, dir, signal, onFrame }) {
+  await fs.mkdir(path.join(dir, 'full'), { recursive: true });
+  await Promise.all(workers.map((w) => w.page.evaluate(() => window.__runner.hybrid?.show('normal'))));
+  let next = 0; let done = 0; let failure = null;
+  await Promise.all(workers.map(async (w) => {
+    while (!failure && next < jobs.length) {
+      if (signal?.aborted) { failure ||= new CancelledError(); return; }
+      const j = jobs[next++];
+      try {
+        await w.page.evaluate((k) => window.__runner.renderFrame(k), j.i).catch((e) => { throw new RenderError(/crash|closed|disconnected|Target page/i.test(String(e.message)) ? 'BROWSER_CRASHED' : 'TEMPLATE_ERROR', `renderAt failed at frame ${j.i}: ${String(e.message).split('\n')[0]}`); });
+        await fs.writeFile(j.file, await shot(w.cdp));
+      } catch (e) { failure ||= e; return; }
+      onFrame?.(++done);
     }
-  }
+  }));
+  if (failure) throw failure;
 }
 
 /** One FFmpeg run: decode + normalise the source, build each steady stretch from its layers, join with the browser frames, encode with the audio. */
@@ -131,12 +207,15 @@ export async function composeHybrid({ plan, files, changingDir, source, outFile,
   }
   let count = 0;
   const addInput = (args) => { inputs.push(...args); return count++; };
-  const srcIdx = addInput(['-i', source.path]);
   const chains = [];
-  const vidRuns = plan.statics.filter((r) => r.box);
-  // stay in the source's own YUV format until the window is scaled and cropped: scaling packed RGB is about 5x slower
-  const norm = `[${srcIdx}:v]${normalizeFilter(source.meta)},tpad=stop=-1:stop_mode=clone`;
-  chains.push(vidRuns.length === 1 ? `${norm}[sv0]` : `${norm},split=${vidRuns.length}${vidRuns.map((_, i) => `[sv${i}]`).join('')}`);
+  const vidRuns = plan.statics.filter((r) => r.kind === 'layer');
+  // the source only goes into the graph when some stretch is built from it (a template that only freezes needs none)
+  if (vidRuns.length) {
+    const srcIdx = addInput(['-i', source.path]);
+    // stay in the source's own YUV format until the window is scaled and cropped: scaling packed RGB is about 5x slower
+    const norm = `[${srcIdx}:v]${normalizeFilter(source.meta)},tpad=stop=-1:stop_mode=clone`;
+    chains.push(vidRuns.length === 1 ? `${norm}[sv0]` : `${norm},split=${vidRuns.length}${vidRuns.map((_, i) => `[sv${i}]`).join('')}`);
+  }
   const segs = [...plan.statics.map((r, k) => ({ type: 'static', r, k, a: r.a })), ...plan.changing.map(([c, d]) => ({ type: 'seq', a: c, b: d }))].sort((x, y) => x.a - y.a);
   const labels = [];
   let v = 0;
@@ -165,20 +244,24 @@ export async function composeHybrid({ plan, files, changingDir, source, outFile,
       return;
     }
     const r = s.r; const f = files[s.k]; const n = r.b - r.a;
-    if (!r.box) { chains.push(`${still(f.full, n, 'yuv420p')},setsar=1[${out}]`); return; }
+    if (r.kind !== 'layer') { chains.push(`${still(f.full, n, 'yuv420p')},setsar=1[${out}]`); return; } // one picture, held for n frames
     const sv = `sv${v++}`;
     const { box, vis } = r;
     const scale = r.fit === 'cover' ? `scale=${box.w}:${box.h}:force_original_aspect_ratio=increase:flags=bicubic,crop=${box.w}:${box.h}` : `scale=${box.w}:${box.h}:flags=bicubic`;
     const yuv = sourceYuvOk && even(box.x, box.y, box.w, box.h, vis.x, vis.y, vis.w, vis.h);
     // STUDIO_TEST_BREAK_HYBRID is a test hook: it flips the video upside down so the check against the browser must catch it
     const cropTo = `crop=${vis.w}:${vis.h}:${vis.x - box.x}:${vis.y - box.y}:exact=1${process.env.STUDIO_TEST_BREAK_HYBRID === '1' ? ',vflip' : ''}`;
-    chains.push(`[${sv}]trim=start_frame=${r.a}:end_frame=${r.b},setpts=PTS-STARTPTS,${scale},${cropTo},format=${yuv ? 'yuv420p' : 'rgb24'}[v${si}]`);
+    // the source frame shown at the stretch's first output frame (the source may start anywhere: a replay after a rewind)
+    chains.push(`[${sv}]trim=start_frame=${r.src0}:end_frame=${r.src0 + n},setpts=PTS-STARTPTS,${scale},${cropTo},format=${yuv ? 'yuv420p' : 'rgb24'}[v${si}]`);
     chains.push(`${still(f.mask, n, 'gray', `crop=${vis.w}:${vis.h}:${vis.x}:${vis.y}`)}[m${si}]`);
     chains.push(`[v${si}][m${si}]alphamerge[va${si}]`);
     chains.push(`${still(f.below, n, yuv ? 'yuv420p' : 'rgb24')}[b${si}]`);
     chains.push(`[b${si}][va${si}]overlay=${vis.x}:${vis.y}:format=${yuv ? 'yuv420' : 'auto'}[c${si}]`);
-    chains.push(`${still(f.above, n, yuv ? 'yuva420p' : 'rgba')}[a${si}]`);
-    chains.push(yuv ? `[c${si}][a${si}]overlay=0:0:format=yuv420,setsar=1[${out}]` : `[c${si}][a${si}]overlay=0:0:format=auto,${CONV},format=yuv420p,setsar=1[${out}]`);
+    // the layer in front only needs blending where it has pixels
+    const ab = f.aboveBox;
+    chains.push(`${still(f.above, n, yuv ? 'yuva420p' : 'rgba', ab ? `crop=${ab.w}:${ab.h}:${ab.x}:${ab.y}` : null)}[a${si}]`);
+    const at = ab ? `${ab.x}:${ab.y}` : '0:0';
+    chains.push(yuv ? `[c${si}][a${si}]overlay=${at}:format=yuv420,setsar=1[${out}]` : `[c${si}][a${si}]overlay=${at}:format=auto,${CONV},format=yuv420p,setsar=1[${out}]`);
   });
   chains.push(`${labels.join('')}concat=n=${labels.length}:v=1:a=0${video.gpu ? `,format=${video.pixFmt}` : ''}[vout]`);
   const audio = buildAudioPlan({ ...audioPlan, firstInput: count });
@@ -192,35 +275,51 @@ export async function composeHybrid({ plan, files, changingDir, source, outFile,
 
 /** Frames whose look is checked against the browser: the middle of each long steady stretch (and 5 frames into the very long ones). */
 export function pickSamples(plan) {
+  const byLength = (kind) => plan.statics.filter((r) => r.kind === kind).sort((x, y) => (y.b - y.a) - (x.b - x.a));
   const sample = [];
-  const runs = plan.statics.filter((r) => r.box).sort((x, y) => (y.b - y.a) - (x.b - x.a)).slice(0, HYBRID.maxSamples);
-  for (const r of runs) { sample.push(Math.floor((r.a + r.b) / 2)); if (r.b - r.a > 60 && sample.length < HYBRID.maxSamples) sample.push(r.a + 5); }
-  return [...new Set(sample)].sort((x, y) => x - y);
+  // the stretches built from layers (middle, and 5 frames in for the very long ones), then the repeated ones (first frame after
+  // the browser's own, and the middle: they prove the repeat starts and lasts as planned), then the browser-drawn joins
+  for (const r of byLength('layer').slice(0, 6)) { sample.push(Math.floor((r.a + r.b) / 2)); if (r.b - r.a > 60) sample.push(r.a + 5); }
+  for (const r of [...byLength('const'), ...byLength('hidden')].slice(0, 3)) { sample.push(Math.floor((r.a + r.b) / 2)); sample.push(r.b - 1); }
+  return [...new Set(sample)].sort((x, y) => x - y).slice(0, HYBRID.maxSamples);
+}
+
+const lastLine = (s) => String(s || '').trim().split('\n').filter(Boolean).pop() || '';
+const numbered = (k) => String(k + 1).padStart(3, '0');
+
+/**
+ * The half of the check that does not need the finished MP4: the browser's own render of the sample frames, and the same frames
+ * after the colour conversion and H.264 settings of a real render (the best a normal render can reach). It can run while FFmpeg
+ * is still encoding, so the check adds almost nothing to the wall time.
+ */
+export async function prepareVerify({ page, cdp, samples, dir, signal }) {
+  await fs.mkdir(dir, { recursive: true });
+  for (let k = 0; k < samples.length; k++) {
+    if (signal?.aborted) throw new CancelledError();
+    await page.evaluate((i) => window.__runner.renderFrame(i), samples[k]);
+    await fs.writeFile(path.join(dir, `ref_${numbered(k)}.png`), await shot(cdp));
+  }
+  const enc = await runProcess(BIN.ffmpeg, ['-v', 'error', '-nostdin', '-y', '-framerate', String(FPS), '-i', 'ref_%03d.png', '-vf', 'scale=flags=accurate_rnd+full_chroma_int:out_color_matrix=bt709:out_range=tv,format=yuv420p',
+    '-c:v', 'libx264', '-preset', 'medium', '-crf', String(VIDEO.crf), '-pix_fmt', 'yuv420p', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv', 'floor.mp4'], { signal, cwd: dir });
+  if (enc.code !== 0) throw new RenderError('VERIFY_FAILED', `Could not build the quality yardstick: ${lastLine(enc.stderr)}`);
+  const dec = await runProcess(BIN.ffmpeg, ['-v', 'error', '-nostdin', '-y', '-i', 'floor.mp4', '-fps_mode', 'passthrough', 'floor_%03d.png'], { signal, cwd: dir });
+  if (dec.code !== 0) throw new RenderError('VERIFY_FAILED', `Could not read the quality yardstick: ${lastLine(dec.stderr)}`);
+  return true;
 }
 
 /**
  * Compares sample frames of the finished MP4 with the browser's own render of the same frames. A lossy H.264 frame can never
  * equal a lossless browser frame, so the yardstick is "how far is the browser frame from itself after the same encode"
  * (what the normal renderer inevitably loses): the hybrid frame must not be worse than that by more than HYBRID.tolerance.
+ * `prepared` is the result of prepareVerify (started earlier); without it the preparation happens here.
  */
-export async function verifyHybrid({ page, cdp, outFile, samples, dir, signal }) {
+export async function verifyHybrid({ page, cdp, outFile, samples, dir, signal, prepared }) {
   const idx = samples;
   await fs.mkdir(dir, { recursive: true });
-  const numbered = (k) => String(k + 1).padStart(3, '0');
+  if (!prepared) await prepareVerify({ page, cdp, samples, dir, signal });
   const expr = idx.map((i) => `eq(n\\,${i})`).join('+');
-  const lastLine = (s) => String(s || '').trim().split('\n').filter(Boolean).pop() || '';
   const ex = await runProcess(BIN.ffmpeg, ['-v', 'error', '-nostdin', '-i', outFile, '-vf', `select='${expr}'`, '-fps_mode', 'passthrough', 'out_%03d.png'], { signal, cwd: dir });
   if (ex.code !== 0) throw new RenderError('VERIFY_FAILED', `Could not read back the fast render: ${lastLine(ex.stderr)}`);
-  for (let k = 0; k < idx.length; k++) {
-    await page.evaluate((i) => window.__runner.renderFrame(i), idx[k]);
-    await fs.writeFile(path.join(dir, `ref_${numbered(k)}.png`), await shot(cdp));
-  }
-  // the browser frames after the same colour conversion and H.264 settings as a real render: the best a normal render can reach
-  const enc = await runProcess(BIN.ffmpeg, ['-v', 'error', '-nostdin', '-y', '-framerate', String(FPS), '-i', 'ref_%03d.png', '-vf', 'scale=flags=accurate_rnd+full_chroma_int:out_color_matrix=bt709:out_range=tv,format=yuv420p',
-    '-c:v', 'libx264', '-preset', 'medium', '-crf', String(VIDEO.crf), '-pix_fmt', 'yuv420p', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv', 'floor.mp4'], { signal, cwd: dir });
-  if (enc.code !== 0) throw new RenderError('VERIFY_FAILED', `Could not build the quality yardstick: ${lastLine(enc.stderr)}`);
-  const dec = await runProcess(BIN.ffmpeg, ['-v', 'error', '-nostdin', '-y', '-i', 'floor.mp4', '-fps_mode', 'passthrough', 'floor_%03d.png'], { signal, cwd: dir });
-  if (dec.code !== 0) throw new RenderError('VERIFY_FAILED', `Could not read the quality yardstick: ${lastLine(dec.stderr)}`);
   const scores = async (a, stats) => {
     const s = await runProcess(BIN.ffmpeg, ['-hide_banner', '-nostdin', '-i', a, '-i', 'ref_%03d.png', '-lavfi', `ssim=stats_file=${stats}`, '-f', 'null', '-'], { signal, cwd: dir });
     if (s.code !== 0) throw new RenderError('VERIFY_FAILED', `Could not compare frames: ${lastLine(s.stderr)}`);

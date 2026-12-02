@@ -7,7 +7,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { createCompositionServer } from '../src/composition-server.js';
-import { renderVideo, closeBrowser } from '../src/renderer.js';
+import { renderVideo, closeBrowser, analyzeFastRender } from '../src/renderer.js';
 import { prepareRender } from '../src/validation.js';
 import { probeMedia, assertUsableVideo, assertUsableAudio, countNormalizedFrames } from '../src/ffmpeg.js';
 import { loadSeedTemplate, loadSeedAssets } from '../src/seed.js';
@@ -25,8 +25,8 @@ export function parseArgs(argv) {
   return a;
 }
 
-/** Programmatic entry used by tests too. Returns the render result. */
-export async function renderWithSeed(o) {
+/** Everything a render or an analysis needs from the seed templates and the options: files, assets, source facts, validated inputs. */
+async function setupSeed(o) {
   const template = o.templateFiles || (await loadSeedTemplate(o.template));
   const assets = await loadSeedAssets();
   const meta = assertUsableVideo(await probeMedia(o.source));
@@ -50,6 +50,24 @@ export async function renderWithSeed(o) {
     e.prep = prep;
     throw e;
   }
+  return { template, assets, meta, normFrames, prep };
+}
+
+/** Would the fast renderer build this template? (planning only: no frames, no encode.) Returns analyzeFastRender's answer. */
+export async function analyzeWithSeed(o) {
+  const { template, assets, meta, normFrames, prep } = await setupSeed(o);
+  const comp = o.comp || createCompositionServer({ port: 0 });
+  if (!o.comp) await comp.listen();
+  try {
+    return await analyzeFastRender({ template, config: prep.config, inputs: prep.inputs, params: prep.params, source: { path: path.resolve(o.source), meta, normFrames }, assets, comp, log: o.log });
+  } finally {
+    if (!o.comp) await comp.close();
+  }
+}
+
+/** Programmatic entry used by tests too. Returns the render result. */
+export async function renderWithSeed(o) {
+  const { template, assets, meta, normFrames, prep } = await setupSeed(o);
   const comp = o.comp || createCompositionServer({ port: 0 });
   if (!o.comp) await comp.listen();
   const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ss-render-'));
@@ -58,7 +76,7 @@ export async function renderWithSeed(o) {
       template, config: prep.config, inputs: prep.inputs, params: prep.params, source: { path: path.resolve(o.source), meta, normFrames },
       assets, comp, quality: o.quality || 'final', outFile: path.resolve(o.out), workDir, signal: o.signal,
       onProgress: o.onProgress, log: o.log || ((lvl, msg) => console.log(`[${lvl}] ${msg}`)),
-      pages: o.pages, encoder: o.encoder, batchFrames: o.batchFrames, encoderThreads: o.encoderThreads, prefetch: o.prefetch, capture: o.capture, jpegQuality: o.jpegQuality, engine: o.engine,
+      pages: o.pages, encoder: o.encoder, batchFrames: o.batchFrames, encoderThreads: o.encoderThreads, prefetch: o.prefetch, capture: o.capture, jpegQuality: o.jpegQuality, engine: o.engine, dedupe: o.dedupe,
     });
     return { ...result, prep, assets };
   } finally {
