@@ -127,13 +127,13 @@ The helper never takes more than the **performance level** allows, and it never 
 
 From the level it works out how many **videos at once** (slots) and how many **drawing pages per video**. Examples: a 4-thread, 8 GB laptop on `balanced` runs 1 video on 2 pages; a 16-thread, 32 GB desktop runs 2 videos on 4 pages each.
 
-* **Before every video** it checks free memory (keeping a reserve of at least 768 MB or 8 % of the total for your own programs), free disk space (at least 3 GB), a free slot, and (default) that a laptop is **plugged in**. If something is short it does not take the video; it stays in the queue, or another computer takes it. When memory is only a little short it draws on fewer pages instead of refusing.
+* **Before every video** it checks free memory (it keeps at least 512 MB or 5 % of the total free for your own programs, so one video needs roughly 1 GB free on an idle 8 GB laptop and about 1.4 GB when another video is running), free disk space (at least 3 GB) and a free slot. Rendering **on battery is allowed** by default (it is slower; set `AGENT_ONLY_PLUGGED_IN=1` to render only when plugged in). When it holds off, the website shows the reason with the numbers next to the waiting video. If something is short it does not take the video; it stays in the queue, or another computer takes it. When memory is only a little short it draws on fewer pages instead of refusing.
 * **While rendering** it watches memory every 2 seconds. If memory gets low it stops taking new videos; if it gets critically low it **hands the newest video back** to the queue (it is rendered later, or by another computer). If a drawing page crashes, that video is retried once on a single page.
 * **A big CSV batch** is never started all at once: the helper takes only as many videos as it has slots, and the rest wait in the website's queue.
 * It runs at **below-normal priority**, so the computer stays usable.
 * **Speed test:** `node agent/agent.mjs --tune ...` (or **Run speed test** in the Start menu of the installed helper) renders a short generated video with different settings and keeps the fastest safe one in `config.json`.
 
-Settings (command line, environment variable or `config.json`): `--performance` / `AGENT_PERFORMANCE`, `--pages` / `AGENT_PAGES`, `--slots` / `AGENT_SLOTS`, `--encoder auto|cpu|gpu` / `AGENT_ENCODER`, `AGENT_ONLY_PLUGGED_IN=0` to render on battery too, `AGENT_LOW_PRIORITY=0`. The server itself uses `RENDER_PAGES`, `RENDER_BATCH_FRAMES`, `RENDER_ENCODER` (defaults: 1, 8, `cpu`, i.e. unchanged).
+Settings (command line, environment variable or `config.json`): `--performance` / `AGENT_PERFORMANCE`, `--pages` / `AGENT_PAGES`, `--slots` / `AGENT_SLOTS`, `--encoder auto|cpu|gpu` / `AGENT_ENCODER`, `AGENT_ONLY_PLUGGED_IN=1` to render only when plugged in, `AGENT_LOW_PRIORITY=0`. The server itself uses `RENDER_PAGES`, `RENDER_BATCH_FRAMES`, `RENDER_ENCODER` (defaults: 1, 8, `cpu`, i.e. unchanged).
 
 The memory costs behind these decisions (about 350 MB per video plus 500 MB per page) are measured on one laptop and are estimates; the live memory checks are what actually protect the computer.
 

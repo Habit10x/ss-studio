@@ -54,6 +54,8 @@ export const snapshot = () => {
 
 /** Memory that must always stay free for Windows/macOS and the person using the computer. */
 export const reserveMb = (snap) => Math.max(768, Math.round(snap.totalMb * 0.08));
+/** Free memory the computer keeps for itself while a video starts: smaller than the sizing reserve, so a normal 8 GB laptop with a browser open can still help. The watchdog (pressure) hands a video back if memory really runs out. */
+export const holdbackMb = (snap) => Math.max(512, Math.round(snap.totalMb * 0.05));
 
 export const videoCostMb = (pages) => COST.videoMb + pages * COST.pageMb;
 
@@ -103,11 +105,11 @@ export const shareFor = (p, runningCount) => {
  */
 export function admit({ p, running, snap = snapshot(), diskGb = Infinity, onBattery = false, settings = {} }) {
   if (running.length >= p.slots) return { ok: false, reason: 'all video slots are busy' };
-  if (settings.onlyWhenPluggedIn !== false && onBattery) return { ok: false, reason: 'on battery power (set onlyWhenPluggedIn to false to render anyway)' };
+  if (settings.onlyWhenPluggedIn !== false && onBattery) return { ok: false, reason: 'on battery power (the setting "only when plugged in" is on; set onlyWhenPluggedIn to false to render anyway)' };
   if (diskGb < 3) return { ok: false, reason: `only ${diskGb.toFixed(1)} GB of disk space is free` };
   const committed = running.reduce((s, r) => s + videoCostMb(r.pages), 0);
   // room = what can still be used: judged by what is free now (can lag behind a video that is starting) and by what running videos are expected to use; the stricter wins
-  const room = Math.min(snap.freeMb - reserveMb(snap), snap.totalMb - reserveMb(snap) - committed);
+  const room = Math.min(snap.freeMb - holdbackMb(snap), snap.totalMb - reserveMb(snap) - committed);
   // when memory is tight, draw with fewer pages rather than refuse the video
   const share = shareFor(p, running.length);
   // a computer with nothing running takes one video on ONE page with a little less room than the careful estimate asks for (that
@@ -115,7 +117,7 @@ export function admit({ p, running, snap = snapshot(), diskGb = Infinity, onBatt
   // back if memory really runs out.
   const need = (pages) => (running.length === 0 && pages === 1 ? Math.round(videoCostMb(1) * 0.6) : videoCostMb(pages));
   for (let pages = share.pages; pages >= 1; pages--) if (room >= need(pages)) return { ok: true, pages, encoderThreads: share.encoderThreads };
-  return { ok: false, reason: `not enough free memory (${Math.max(0, room)} MB available, ${need(1)} MB needed)` };
+  return { ok: false, reason: `not enough free memory: ${Math.max(0, Math.round(snap.freeMb))} MB free, about ${need(1) + holdbackMb(snap)} MB needed (close browser tabs or other programs)` };
 }
 
 /** Memory pressure while rendering: 'ok', 'low' (stop taking new videos) or 'critical' (hand a video back). */

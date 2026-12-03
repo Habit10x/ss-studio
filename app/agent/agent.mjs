@@ -24,7 +24,7 @@ import { BIN } from '../src/config.js';
 import { RESTART_FOR_UPDATE, planUpdate, stageUpdate } from './updater.mjs';
 import { LEVELS, plan, admit, pressure, snapshot, diskFreeGb, onBattery } from './governor.mjs';
 
-const VERSION = '1.5.0';
+const VERSION = '1.6.0';
 const argv = process.argv.slice(2);
 const arg = (n) => { const i = argv.indexOf(`--${n}`); return i >= 0 ? argv[i + 1] : undefined; };
 const flag = (n) => argv.includes(`--${n}`);
@@ -51,7 +51,7 @@ const settings = {
   pages: num(arg('pages') || process.env.AGENT_PAGES || cfg.pages),
   slots: num(arg('slots') || process.env.AGENT_SLOTS || cfg.slots),
   encoder: String(arg('encoder') || process.env.AGENT_ENCODER || cfg.encoder || 'auto').toLowerCase(), // auto = whatever the speed test found fastest
-  onlyWhenPluggedIn: (process.env.AGENT_ONLY_PLUGGED_IN ?? String(cfg.onlyWhenPluggedIn ?? 'true')) !== '0' && (process.env.AGENT_ONLY_PLUGGED_IN ?? String(cfg.onlyWhenPluggedIn ?? 'true')) !== 'false',
+  onlyWhenPluggedIn: (process.env.AGENT_ONLY_PLUGGED_IN ?? String(cfg.onlyWhenPluggedIn ?? 'false')) !== '0' && (process.env.AGENT_ONLY_PLUGGED_IN ?? String(cfg.onlyWhenPluggedIn ?? 'false')) !== 'false',
 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const stamp = () => new Date().toLocaleTimeString();
