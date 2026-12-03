@@ -59,6 +59,9 @@ export const holdbackMb = (snap) => Math.max(512, Math.round(snap.totalMb * 0.05
 
 export const videoCostMb = (pages) => COST.videoMb + pages * COST.pageMb;
 
+/** Threads a render may use on a computer that also serves a website: all but one, so the website keeps answering while a video renders (0 = no limit, for a single thread). */
+export const headroomThreads = (threads) => (threads > 1 ? threads - 1 : 0);
+
 /**
  * How many videos at once ("slots") and how many pages drawing each, for a performance level and the machine's size.
  * `settings.pages` / `settings.slots` may be numbers to override the automatic choice. Always at least 1 x 1.

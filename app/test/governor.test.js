@@ -132,3 +132,10 @@ test('vm_stat: available memory counts free, inactive, speculative and purgeable
   assert.equal(parseVmStat('not vm_stat output'), null, 'anything else falls back to os.freemem()');
   assert.equal(parseVmStat(''), null);
 });
+
+test('headroomThreads: a render on a machine that also serves a website leaves one thread free', async () => {
+  const { headroomThreads } = await import('../agent/governor.mjs');
+  assert.equal(headroomThreads(1), 0, 'one thread: no limit to set');
+  assert.equal(headroomThreads(2), 1);
+  assert.equal(headroomThreads(8), 7);
+});

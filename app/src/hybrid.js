@@ -265,7 +265,7 @@ export async function composeHybrid({ plan, files, changingDir, source, outFile,
   });
   chains.push(`${labels.join('')}concat=n=${labels.length}:v=1:a=0${video.gpu ? `,format=${video.pixFmt}` : ''}[vout]`);
   const audio = buildAudioPlan({ ...audioPlan, firstInput: count });
-  const args = ['-hide_banner', '-loglevel', 'error', '-y', '-nostdin', '-progress', 'pipe:1', '-nostats', ...inputs, ...audio.inputArgs, '-filter_complex', `${chains.join(';')};${audio.filter}`,
+  const args = ['-hide_banner', '-loglevel', 'error', '-y', '-nostdin', '-progress', 'pipe:1', '-nostats', ...(!remote && PERF.encoderThreads > 0 ? ['-filter_complex_threads', String(PERF.encoderThreads)] : []), ...inputs, ...audio.inputArgs, '-filter_complex', `${chains.join(';')};${audio.filter}`,
     '-map', '[vout]', '-map', '[aout]', ...encodeOutputArgs({ outFile, totalFrames, total, video, threads, preset: PERF.hybridPreset ?? PERF.preset })];
   if (process.env.RENDER_HYBRID_DEBUG === '1') await fs.writeFile(path.join(path.dirname(changingDir), 'compose-args.json'), JSON.stringify(args));
   if (remote) return composeOnRendi({ args, outFile, totalFrames, signal, onProgress });

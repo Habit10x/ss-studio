@@ -344,6 +344,26 @@ export function createVideoStudio({ library }) {
     return note;
   }
 
+  // The progress line: phase and frame, plus a time estimate from the recent pace, or a warning when the count has not moved for a while
+  function progressText(j) {
+    const p = j.progress;
+    if (!p) return 'waiting...';
+    const text = `${p.phase}${p.total ? ` · frame ${p.frame}/${p.total}` : ''}`;
+    if (!p.total || p.frame >= p.total) return text;
+    const now = Date.now();
+    if (V.pace?.id !== j.id || V.pace.phase !== p.phase || p.frame < (V.pace.last?.frame ?? 0)) V.pace = { id: j.id, phase: p.phase, samples: [], last: null };
+    const pace = V.pace;
+    if (!pace.last || p.frame !== pace.last.frame) { pace.last = { frame: p.frame, at: now }; pace.samples.push(pace.last); if (pace.samples.length > 12) pace.samples.shift(); }
+    const idle = Math.round((now - pace.last.at) / 1000);
+    if (p.frame > 0 && idle >= 20) return `${text} · no progress for ${idle} s (the server is busy or restarting)`;
+    const first = pace.samples[0];
+    if (pace.samples.length >= 3 && pace.last.at - first.at >= 3000 && pace.last.frame > first.frame) {
+      const left = Math.round((p.total - p.frame) / ((pace.last.frame - first.frame) / ((pace.last.at - first.at) / 1000)));
+      return `${text} · about ${left >= 90 ? `${Math.round(left / 60)} min` : `${left} s`} left`;
+    }
+    return text;
+  }
+
   function renderJobBox() {
     clear(jobBox);
     const j = V.job;
@@ -353,7 +373,7 @@ export function createVideoStudio({ library }) {
     jobBox.append(...[h('h2', { text: 'Job' }),
       h('div', {}, pill(j.state, stateClass(j.state)), j.request.quality === 'preview' ? pill('preview quality', 'gray') : null, (j.agent || j.output?.agent) ? pill(`on ${j.agent?.name || j.output.agent}`, 'info') : null, h('small', { class: 'muted', text: ` ${j.id.slice(0, 8)}${j.overriddenFiles?.length ? ` · code overrides: ${j.overriddenFiles.join(', ')}` : ''}` })),
       active || j.state === 'completed' ? h('div', { class: `progress${j.state === 'completed' ? ' done' : ''}` }, h('div', { style: { width: `${pct}%` } })) : null,
-      active ? h('div', { class: 'row' }, h('small', { class: 'muted', text: p ? `${p.phase}${p.total ? ` · frame ${p.frame}/${p.total}` : ''}` : 'waiting...' }), h('button', { class: 'danger small fixed', text: V.cancelling ? 'Cancelling...' : 'Cancel', disabled: !!V.cancelling, onClick: cancelJob })) : null,
+      active ? h('div', { class: 'row' }, h('small', { class: 'muted', text: progressText(j) }), h('button', { class: 'danger small fixed', text: V.cancelling ? 'Cancelling...' : 'Cancel', disabled: !!V.cancelling, onClick: cancelJob })) : null,
       j.state === 'queued' ? queuedNote() : null,
       j.state === 'failed' ? h('div', { class: 'note bad', text: `Failed: ${j.error?.message || 'unknown error'}` }) : null,
       j.state === 'cancelled' ? h('div', { class: 'note', text: 'Cancelled.' }) : null,

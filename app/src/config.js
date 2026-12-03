@@ -1,7 +1,7 @@
 // Central configuration: paths, ports, limits. Everything can be overridden by env vars.
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { LEVELS, plan as planMachine } from '../agent/governor.mjs';
+import { LEVELS, plan as planMachine, snapshot as machineSnapshot, headroomThreads } from '../agent/governor.mjs';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dir = (...p) => path.join(ROOT, ...p);
@@ -120,7 +120,9 @@ export const PERF = {
   pages: clampInt(process.env.RENDER_PAGES, 1, 1, 8),            // browser pages drawing frames of ONE video at the same time
   batchFrames: clampInt(process.env.RENDER_BATCH_FRAMES, 8, 1, 64), // consecutive frames a page takes at a time
   encoder: encoderMode,                                           // cpu = x264, auto = GPU when a test encode works, gpu = same but warns when none
-  encoderThreads: clampInt(process.env.RENDER_ENCODER_THREADS, 0, 0, 64), // 0 = let FFmpeg decide
+  // threads x264 (and the fast renderer's FFmpeg filters) may use. 0 = let FFmpeg decide. A server on a public address (Railway) also serves the website,
+  // and a render that takes every CPU makes the site time out and restart, so it leaves one thread free; on your own computer (loopback) nothing changes.
+  encoderThreads: clampInt(process.env.RENDER_ENCODER_THREADS, IS_LOOPBACK_BIND ? 0 : headroomThreads(machineSnapshot().threads), 0, 64),
   // universal = the browser draws and captures every frame; auto = also try the hybrid renderer (FFmpeg builds the steady
   // stretches from a few captured layers) for templates it can reproduce, verified against the browser's render
   engine: ['universal', 'auto', 'hybrid'].includes(String(process.env.RENDER_ENGINE || '').toLowerCase()) ? String(process.env.RENDER_ENGINE).toLowerCase() : 'auto',

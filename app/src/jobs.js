@@ -286,6 +286,12 @@ export async function jobOutput(id) {
   return { file, name: job.output.filename };
 }
 
+// A video that was rendering when the server restarted goes back to the queue. If the render itself is what kills the server (out of memory or CPU
+// on a small machine) that would repeat forever, so after this many restarts in the middle of rendering the video is failed with the reason.
+const MAX_RECOVERIES = Math.max(0, Math.floor(Number(process.env.MAX_JOB_RECOVERIES ?? 2)));
+/** What to do with a job found queued or rendering after a restart: 'requeue' or 'fail' (it was rendering during too many restarts already). */
+export const recoveryVerdict = (job, max = MAX_RECOVERIES) => (job.state === 'rendering' && (job.recoveries || 0) >= max ? 'fail' : 'requeue');
+
 /** After a restart: anything that was queued or rendering goes back into the queue (render is idempotent). */
 export async function recoverJobs() {
   const ids = [];
@@ -297,8 +303,12 @@ export async function recoverJobs() {
   ids.sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1));
   for (const j of ids) {
     if (j.cancelRequested) { await patchJob(j.id, (x) => { x.state = 'cancelled'; x.finishedAt = now(); }); continue; }
+    if (recoveryVerdict(j) === 'fail') {
+      await patchJob(j.id, (x) => { x.state = 'failed'; x.finishedAt = now(); x.error = { code: 'SERVER_RESTARTED', message: `The server restarted ${(j.recoveries || 0) + 1} times while rendering this video, usually because it ran out of memory or CPU. Try a smaller source video, render fewer videos at once, or use a larger server.` }; });
+      continue;
+    }
     live.set(j.id, { progress: { phase: 'queued', frame: 0, total: 0 }, logs: [{ t: now(), level: 'warn', msg: 'Recovered after a restart; rendering again from the start' }] });
-    await patchJob(j.id, (x) => { x.state = 'queued'; });
+    await patchJob(j.id, (x) => { if (x.state === 'rendering') x.recoveries = (x.recoveries || 0) + 1; x.state = 'queued'; });
     queue(j.id, j.owner);
   }
   await fs.rm(path.join(DIRS.data, 'tmp'), { recursive: true, force: true }).catch(() => {});
