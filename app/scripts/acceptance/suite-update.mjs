@@ -41,8 +41,12 @@ export async function update({ test }) {
 
     await test('UPDATE', 'a helper started by the supervisor from an out-of-date copy downloads the website\'s bundle, installs it when idle, restarts and is online again on the new copy', async () => {
       const ample = path.join(root, 'ample-memory.txt'); fs.writeFileSync(ample, '8000');
-      sup = spawn(process.execPath, [path.join(home, 'app', 'agent', 'launch.mjs')], { stdio: 'ignore', windowsHide: true, env: { ...process.env, PLAYWRIGHT_BROWSERS_PATH: browsers, FFMPEG_PATH: 'ffmpeg', FFPROBE_PATH: 'ffprobe', AGENT_AUTOTUNE: '0', AGENT_ONLY_PLUGGED_IN: '0', AGENT_TEST_FREE_MB_FILE: ample, AGENT_POLL_MS: '400' } });
-      await until(async () => (await agentInfo())?.online, { timeoutMs: 120000, what: 'the helper to come online' });
+      sup = spawn(process.execPath, [path.join(home, 'app', 'agent', 'launch.mjs')], { stdio: 'ignore', windowsHide: true, env: { ...process.env, PLAYWRIGHT_BROWSERS_PATH: browsers, FFMPEG_PATH: 'ffmpeg', FFPROBE_PATH: 'ffprobe', AGENT_AUTOTUNE: '0', AGENT_SINGLE: '0', AGENT_ONLY_PLUGGED_IN: '0', AGENT_TEST_FREE_MB_FILE: ample, AGENT_POLL_MS: '400' } });
+      try { await until(async () => (await agentInfo())?.online, { timeoutMs: 120000, what: 'the helper to come online' }); }
+      catch (e) { throw new Error(`${e.message}
+--- helper log:
+${logText().slice(-1500) || '(empty)'}
+--- supervisor exit code: ${sup.exitCode}`); }
       const hb = await (await fetch(`${S.base}/api/agent/heartbeat`, { method: 'POST', headers: { authorization: `Bearer ${state.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ info: {} }) })).json();
       state.bundle = hb.data.bundle;
       assert(state.bundle?.hash && state.bundle.tarSha256 && state.bundle.size > 1e6, `the website advertises its bundle: ${JSON.stringify(state.bundle)}`);

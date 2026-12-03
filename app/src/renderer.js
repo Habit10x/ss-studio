@@ -16,7 +16,31 @@ import { planHybrid, pickSamples, sourceFramesNeeded, captureHybridInputs, brows
 
 // ---------------------------------------------------------------- browser lifecycle
 let browserPromise = null;
+// An idle browser keeps its memory for nothing. A while after the last render (BROWSER_IDLE_SECONDS, default 30; 0 = never) it is
+// closed and the next render starts it again (about a second). The wait lets a batch reuse one browser from video to video, and the
+// browser is never closed while a page is open.
+const IDLE_MS = Math.max(0, Number(process.env.BROWSER_IDLE_SECONDS ?? 30)) * 1000;
+let lastUse = 0;
+let idleTimer = null;
+function scheduleIdleClose() {
+  if (!IDLE_MS) return;
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(async () => {
+    const p = browserPromise;
+    if (!p) return;
+    let b;
+    try { b = await p; } catch { return; }
+    if (Date.now() - lastUse < IDLE_MS || b.contexts().length) { scheduleIdleClose(); return; } // used again, or a page is open
+    await closeBrowser();
+  }, IDLE_MS + 300);
+  idleTimer.unref?.();
+}
+/** Call when work with the browser has ended: starts the idle countdown. */
+export function browserIdle() { lastUse = Date.now(); scheduleIdleClose(); }
+
 export async function getBrowser() {
+  lastUse = Date.now();
+  scheduleIdleClose();
   if (!browserPromise) {
     browserPromise = chromium.launch({
       args: ['--force-color-profile=srgb', '--font-render-hinting=none', '--hide-scrollbars', '--disable-gpu', '--autoplay-policy=no-user-gesture-required',
@@ -31,6 +55,7 @@ export async function getBrowser() {
   return b;
 }
 export async function closeBrowser() {
+  clearTimeout(idleTimer);
   if (!browserPromise) return;
   const p = browserPromise;
   browserPromise = null;
@@ -543,6 +568,7 @@ async function renderVideoOnce(o) {
   } finally {
     comp.drop(token);
     await Promise.all(contexts.map((c) => c.close().catch(() => {})));
+    browserIdle(); // the render is over: the browser is closed shortly if nothing else needs it
     await fs.rm(framesDir, RM_RETRY).catch(() => {});
     await fs.rm(tmpOut, RM_RETRY).catch(() => {});
   }
@@ -595,6 +621,7 @@ export async function renderStills(o) {
   } finally {
     comp.drop(token);
     await context?.close().catch(() => {});
+    browserIdle();
     await fs.rm(framesDir, RM_RETRY).catch(() => {});
   }
 }
@@ -625,6 +652,7 @@ export async function analyzeFastRender(o) {
   } finally {
     comp.drop(token);
     await context?.close().catch(() => {});
+    browserIdle();
   }
 }
 

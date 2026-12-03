@@ -246,6 +246,7 @@ let updateTo = '';
 let updating = false;
 let updateRetryAt = 0;
 let selfTest = 'checking';
+let holdReason = ''; // why this computer is not taking videos right now (shown on the website next to the waiting video)
 const maybeUpdate = (bundle) => {
   if (!AUTO_UPDATE || updating || updatePending || Date.now() < updateRetryAt) return;
   const root = process.env.AGENT_ROOT;
@@ -262,7 +263,7 @@ const maybeUpdate = (bundle) => {
 
 const info = () => ({
   os: `${os.platform()} ${os.release()}`, cpus: os.cpus().length, memGb: Math.round(os.totalmem() / 1024 ** 3), node: process.version, ffmpeg: ffText, agentVersion: VERSION,
-  gpu: gpuLabel, update: updateState, selfTest, perf: note || `${settings.performance}: ${current.slots} video${current.slots > 1 ? 's' : ''} x ${current.pages} page${current.pages > 1 ? 's' : ''}`, busy: running.size,
+  gpu: gpuLabel, update: updateState, selfTest, perf: note || (holdReason && !running.size ? `paused: ${holdReason}`.slice(0, 98) : `${settings.performance}: ${current.slots} video${current.slots > 1 ? 's' : ''} x ${current.pages} page${current.pages > 1 ? 's' : ''}`), busy: running.size,
 });
 
 let stopping = false;
@@ -333,6 +334,7 @@ setInterval(() => {
 // memory watchdog: stop taking videos when memory is low; when it is critical, hand the newest video back
 setInterval(() => {
   const p = pressure(snapshot());
+  if (p !== 'ok' && !running.size) holdReason = 'memory is low on this computer'; else if (p === 'ok' && holdReason === 'memory is low on this computer') holdReason = '';
   if (p !== mem) { mem = p; if (p !== 'ok') say(`memory is ${p === 'critical' ? 'critically ' : ''}low on this computer`); else say('memory is back to normal'); }
   if (p === 'critical' && running.size) { const [, newest] = [...running].at(-1); newest.abort?.('memory'); }
 }, 2000).unref();
@@ -345,8 +347,8 @@ while (!stopping) {
     current = effectivePlan();
     while (!stopping && mem === 'ok' && !updatePending) {
       const verdict = admit({ p: current, running: [...running.values()], snap: snapshot(), diskGb: await diskFreeGb(), onBattery: settings.onlyWhenPluggedIn ? await onBattery() : false, settings });
-      if (!verdict.ok) { if (verdict.reason !== waitingFor && running.size < current.slots) { waitingFor = verdict.reason; say(`not taking a new video: ${verdict.reason}`); } break; }
-      waitingFor = '';
+      if (!verdict.ok) { if (running.size < current.slots) holdReason = verdict.reason; if (verdict.reason !== waitingFor && running.size < current.slots) { waitingFor = verdict.reason; say(`not taking a new video: ${verdict.reason}`); } break; }
+      waitingFor = ''; holdReason = '';
       const { job } = await call('POST', '/api/agent/claim', { timeoutMs: 20_000 });
       if (!job) break;
       const entry = { pages: verdict.pages, encoderThreads: verdict.encoderThreads, reason: null, abort: null };

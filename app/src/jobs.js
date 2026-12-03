@@ -152,7 +152,8 @@ const ownerOfJob = new Map();
 const queue = (id, owner, front = false) => { ownerOfJob.set(id, owner || ''); if (front) waiting.unshift(id); else waiting.push(id); };
 // May THIS server render a video of this person? In 'server' mode always; in 'auto' mode only while that person has no
 // computer online (their computer renders it when it is on, the server when it is off); in 'agent' mode never.
-const serverMayRender = (owner) => RENDER.mode === 'server' || (RENDER.mode === 'auto' && !agents.hasOnlineFor(owner));
+// auto: the server renders only while the owner has no computer that is online AND asking for work (one that is online but holding off, for example on battery or short of memory, does not block their video)
+const serverMayRender = (owner) => RENDER.mode === 'server' || (RENDER.mode === 'auto' && !agents.hasReadyFor(owner));
 const remote = new Map(); // jobId -> { agent, until, quality }: jobs currently leased to a render agent
 
 // In auto mode (RENDER_CONCURRENCY=auto) the machine's threads are shared between the videos in flight: a lone video draws with
@@ -201,19 +202,25 @@ export async function renderJob(id) {
 export async function cancelJob(id) {
   const job = await getJob(id);
   if (!['queued', 'rendering'].includes(job.state)) throw new ApiError(409, 'JOB_NOT_CANCELLABLE', `A ${job.state} job cannot be cancelled`);
+  // Every path ends with the job marked cancelled RIGHT AWAY, whatever the server still remembers about it: a cancel must never leave a
+  // video "rendering" or "queued" (it used to do nothing when the server had lost track of the job, for example after a restart).
+  const done = (msg) => patchJob(id, (j) => { j.state = 'cancelled'; j.cancelRequested = true; j.finishedAt = now(); j.logs = [...(j.logs || []), { t: now(), level: 'info', msg }]; });
   const wi = waiting.indexOf(id);
   if (wi >= 0) {
     waiting.splice(wi, 1);
     live.delete(id);
-    await patchJob(id, (j) => { j.state = 'cancelled'; j.finishedAt = now(); j.logs = [...(j.logs || []), { t: now(), level: 'info', msg: 'Cancelled while queued' }]; });
+    await done('Cancelled while queued');
   } else if (running.has(id)) {
-    await patchJob(id, (j) => { j.cancelRequested = true; });
-    running.get(id).abort();
+    running.get(id).abort(); // the render stops within a moment and throws its work away
+    await done('Cancelled');
   } else if (remote.has(id)) {
     // the agent's next progress report is refused (lease gone), which makes it stop and clean up
     remote.delete(id);
     live.delete(id);
-    await patchJob(id, (j) => { j.state = 'cancelled'; j.finishedAt = now(); j.logs = [...(j.logs || []), { t: now(), level: 'info', msg: 'Cancelled while rendering on another computer' }]; });
+    await done('Cancelled while rendering on another computer');
+  } else {
+    live.delete(id);
+    await done('Cancelled (the Studio had lost track of this video)');
   }
   return getJob(id);
 }
@@ -247,6 +254,8 @@ async function runJob(id, signal, perf = {}) {
       template: asm.template, config: asm.config, inputs: asm.inputs, params: asm.params, source: asm.source, assets: asm.assets,
       comp: runtime.comp, quality, outFile, workDir, signal, log, onProgress: (p) => { state.progress = p; }, ...perf,
     });
+    // cancelled while the last step was running: keep it cancelled and throw the video away
+    if ((await readJson(jobFile(id), null))?.state === 'cancelled') { clearInterval(timer); await fs.rm(outFile, { force: true }).catch(() => {}); return; }
     log('info', `Done in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
     clearInterval(timer);
     state.progress = { phase: 'done', frame: result.totalFrames, total: result.totalFrames };
@@ -319,6 +328,7 @@ const logTo = (st, level, msg) => { st.logs.push({ t: now(), level, msg: String(
 /** An agent asks for work. Returns a self-contained render spec (no file paths), or null when there is nothing to do. */
 export async function claimJob(agent) {
   agents.touch(agent.id);
+  agents.noteClaim(agent.id); // it is asking for work: it is not holding off
   if (RENDER.mode === 'server') return null; // in server mode agents are ignored
   for (;;) {
     // only this computer's owner's videos: a colleague's source video is never sent to it

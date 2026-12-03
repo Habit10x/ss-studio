@@ -311,7 +311,12 @@ export function createVideoStudio({ library }) {
     if (!V.jobId) return saveDraft();
     try { const j = await post(`/api/jobs/${V.jobId}/duplicate`); toast('Duplicated as a new draft', 'success', 2000); await loadJobs(); await openJob(j.id); } catch (e) { toast(errMsg(e), 'error'); }
   }
-  async function cancelJob() { try { V.job = await post(`/api/jobs/${V.jobId}/cancel`); renderJobBox(); } catch (e) { toast(errMsg(e), 'error'); } }
+  async function cancelJob() {
+    V.cancelling = true; renderJobBox(); // say so at once: the button changes while the server answers
+    try { V.job = await post(`/api/jobs/${V.jobId}/cancel`); } catch (e) { toast(errMsg(e), 'error'); } finally { V.cancelling = false; }
+    renderJobBox();
+    if (V.job && ['completed', 'failed', 'cancelled'].includes(V.job.state)) { stopPoll(); loadJobs(); }
+  }
 
   function stopPoll() { clearInterval(V.poll); V.poll = null; }
   function startPoll() {
@@ -328,9 +333,12 @@ export function createVideoStudio({ library }) {
     const note = h('div', { class: 'note hidden' });
     get('/api/render-status').then((st) => {
       if (st.mode === 'server') return;
-      note.textContent = st.mine === 0
-        ? 'Waiting for your computer. Your videos render only on your own computer, and none of yours is online. Turn it on (the helper starts when you log in) or connect one under "Render computers". The video stays queued until then.'
-        : 'Waiting for your computer to pick this video up.';
+      const holding = (st.agents || []).filter((a) => a.online && a.holding);
+      if (st.mine === 0) note.textContent = 'Waiting for your computer. Your videos render only on your own computer, and none of yours is online. Turn it on (the helper starts when you log in) or connect one under "Render computers". The video stays queued until then.';
+      else if (holding.length) {
+        const a = holding[0];
+        note.textContent = `Your computer "${a.name}" is connected but is not taking videos right now${a.holdReason ? `: ${a.holdReason}` : ' (usually it is on battery power, short of free memory or disk space, or still setting itself up)'}. ${st.mode === 'auto' ? 'The server will render this video instead in a moment.' : 'The video stays queued: plug the computer in or close other programs, and it will start by itself.'}`;
+      } else note.textContent = 'Waiting for your computer to pick this video up.';
       note.classList.remove('hidden');
     }).catch(() => {});
     return note;
@@ -345,7 +353,7 @@ export function createVideoStudio({ library }) {
     jobBox.append(...[h('h2', { text: 'Job' }),
       h('div', {}, pill(j.state, stateClass(j.state)), j.request.quality === 'preview' ? pill('preview quality', 'gray') : null, (j.agent || j.output?.agent) ? pill(`on ${j.agent?.name || j.output.agent}`, 'info') : null, h('small', { class: 'muted', text: ` ${j.id.slice(0, 8)}${j.overriddenFiles?.length ? ` · code overrides: ${j.overriddenFiles.join(', ')}` : ''}` })),
       active || j.state === 'completed' ? h('div', { class: `progress${j.state === 'completed' ? ' done' : ''}` }, h('div', { style: { width: `${pct}%` } })) : null,
-      active ? h('div', { class: 'row' }, h('small', { class: 'muted', text: p ? `${p.phase}${p.total ? ` · frame ${p.frame}/${p.total}` : ''}` : 'waiting...' }), h('button', { class: 'danger small fixed', text: 'Cancel', onClick: cancelJob })) : null,
+      active ? h('div', { class: 'row' }, h('small', { class: 'muted', text: p ? `${p.phase}${p.total ? ` · frame ${p.frame}/${p.total}` : ''}` : 'waiting...' }), h('button', { class: 'danger small fixed', text: V.cancelling ? 'Cancelling...' : 'Cancel', disabled: !!V.cancelling, onClick: cancelJob })) : null,
       j.state === 'queued' ? queuedNote() : null,
       j.state === 'failed' ? h('div', { class: 'note bad', text: `Failed: ${j.error?.message || 'unknown error'}` }) : null,
       j.state === 'cancelled' ? h('div', { class: 'note', text: 'Cancelled.' }) : null,

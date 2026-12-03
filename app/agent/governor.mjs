@@ -110,8 +110,12 @@ export function admit({ p, running, snap = snapshot(), diskGb = Infinity, onBatt
   const room = Math.min(snap.freeMb - reserveMb(snap), snap.totalMb - reserveMb(snap) - committed);
   // when memory is tight, draw with fewer pages rather than refuse the video
   const share = shareFor(p, running.length);
-  for (let pages = share.pages; pages >= 1; pages--) if (room >= videoCostMb(pages)) return { ok: true, pages, encoderThreads: share.encoderThreads };
-  return { ok: false, reason: `not enough free memory (${Math.max(0, room)} MB available, ${videoCostMb(1)} MB needed)` };
+  // a computer with nothing running takes one video on ONE page with a little less room than the careful estimate asks for (that
+  // estimate was measured on a quiet laptop): a busy 8 GB laptop would otherwise never start anything. The watchdog still hands a video
+  // back if memory really runs out.
+  const need = (pages) => (running.length === 0 && pages === 1 ? Math.round(videoCostMb(1) * 0.6) : videoCostMb(pages));
+  for (let pages = share.pages; pages >= 1; pages--) if (room >= need(pages)) return { ok: true, pages, encoderThreads: share.encoderThreads };
+  return { ok: false, reason: `not enough free memory (${Math.max(0, room)} MB available, ${need(1)} MB needed)` };
 }
 
 /** Memory pressure while rendering: 'ok', 'low' (stop taking new videos) or 'critical' (hand a video back). */

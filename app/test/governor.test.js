@@ -55,7 +55,10 @@ test('admit: refuses when slots are busy, on battery, low disk or low memory; ac
   assert.match(admit({ ...ok, onBattery: true }).reason, /battery/);
   assert.equal(admit({ ...ok, onBattery: true, settings: { onlyWhenPluggedIn: false } }).ok, true);
   assert.match(admit({ ...ok, diskGb: 1.5 }).reason, /disk/);
-  assert.match(admit({ ...ok, snap: { ...laptop, freeMb: 1500 } }).reason, /memory/);
+  assert.match(admit({ ...ok, snap: { ...laptop, freeMb: 1100 } }).reason, /memory/, 'too little even for one video on one page');
+  // a computer with nothing running takes one video with a little less room than the careful estimate; with a video already running it does not
+  assert.equal(admit({ ...ok, snap: { ...laptop, freeMb: 1500 } }).ok, true, 'idle and 700 MB of room: starts one video');
+  assert.match(admit({ ...ok, running: [{ pages: 1 }], snap: { ...laptop, freeMb: 1500 } }).reason, /memory/, 'with a video running the careful estimate applies');
 });
 
 test('admit: counts what running videos are expected to use, not only what is free right now', () => {

@@ -121,7 +121,23 @@ export async function authenticate(token) {
   return null;
 }
 
+// A helper that is online but does not ask for work (it is on battery, short of memory or disk, or still setting up) must not leave a
+// queued video waiting in silence. claimAt = when it last asked (or when it first appeared); HOLD_MS without asking while idle = holding.
+const claimAt = new Map();
+const HOLD_MS = Number(process.env.AGENT_HOLD_SECONDS || 45) * 1000;
+export const noteClaim = (agentId) => { claimAt.set(agentId, Date.now()); };
+const holding = (id, s) => isOnline(s) && !(Number(s.info?.busy) > 0) && Date.now() - (claimAt.get(id) ?? s.at) > HOLD_MS;
+/** Online computers of `owner` that are idle but not taking videos: id -> the reason they gave ('' when they did not say). */
+export function holdingIds(owner) {
+  const out = new Map();
+  for (const [id, s] of seen) if (sameOwner(s.owner, owner) && holding(id, s)) out.set(id, /^paused:/.test(s.info?.perf || '') ? s.info.perf.replace(/^paused:\s*/, '') : '');
+  return out;
+}
+/** Does this person have a computer that is online AND asking for work? (Decides whether the server may render their video itself.) */
+export const hasReadyFor = (owner) => { for (const [id, s] of seen) if (isOnline(s) && sameOwner(s.owner, owner) && !holding(id, s)) return true; return false; };
+
 export function touch(agentId, info, owner) {
+  if (!claimAt.has(agentId)) claimAt.set(agentId, Date.now());
   const prev = seen.get(agentId);
   seen.set(agentId, { at: Date.now(), info: info || prev?.info || null, owner: owner ?? prev?.owner ?? '' });
 }

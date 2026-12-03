@@ -291,7 +291,8 @@ export function createApp() {
   app.get('/api/render-status', async (req, res) => {
     const who = personOf(req);
     const visible = await agents.listAgents(who); // yours, plus any nobody owns: other people's computers are not shown
-    ok(res, { mode: RENDER.mode, agentsOnline: visible.filter((a) => a.online).length, person: who, mine: agents.onlineCount(who), agents: visible, queue: jobs.queueStats(who), installerUrl: RENDER.installerUrl, pairDays: RENDER.pairDays });
+    const hold = agents.holdingIds(who); // online computers of yours that are idle but not taking videos, with the reason they gave
+    ok(res, { mode: RENDER.mode, agentsOnline: visible.filter((a) => a.online).length, person: who, mine: agents.onlineCount(who), agents: visible.map((a) => ({ ...a, holding: hold.has(a.id), holdReason: hold.get(a.id) || '' })), queue: jobs.queueStats(who), installerUrl: RENDER.installerUrl, pairDays: RENDER.pairDays });
   });
   app.get('/api/agents', async (req, res) => ok(res, await agents.listAgents(personOf(req))));
   app.post('/api/agents', async (req, res) => {
