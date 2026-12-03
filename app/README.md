@@ -92,7 +92,7 @@ app/
 | `REMOTE_IMPORT` | `on` | `off` disables importing from URLs |
 | `STUDIO_ADMIN_USER` / `STUDIO_ADMIN_PASSWORD` | unset | turns on **employee accounts** (a username and password each) and creates the first administrator (password at least 8 characters). With accounts, `RENDER_MODE` defaults to `agent`: each video waits for its owner's own computer. `STUDIO_ADMIN_RESET=1` sets the administrator's password again at start-up (to get back in) |
 | `STUDIO_PASSWORD` | unset | the older single shared password (min. 8 characters); one of the two logins is **required** whenever `BIND_HOST` is not loopback |
-| `RENDER_MODE` (per person) | `server` | with `auto` or `agent`, each person's videos render only on that person's own connected computers; see "A team" in [`docs/AGENT.md`](docs/AGENT.md) |
+| `RENDER_MODE` (per person) | `server` | the default, also with accounts: the server renders every video (FFmpeg step on Rendi when `RENDI_API_KEY` is set). With `auto` or `agent`, each person's videos render on that person's own connected computers; see "A team" in [`docs/AGENT.md`](docs/AGENT.md) |
 | `RENDER_MODE` | `server` | `server`: the website renders; `auto`: a connected render computer renders while one is online, else the server; `agent`: only connected computers render. See [`docs/AGENT.md`](docs/AGENT.md) |
 | `RENDER_ENGINE` | `auto` | `auto` tries the **hybrid fast renderer** for templates it can reproduce (about 3 to 4 times faster, verified against the browser, falls back on any doubt); `universal` always uses the browser for every frame. See [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md) |
 | `RENDER_X264_PRESET` | `medium` (`veryfast` in the hybrid renderer) | x264 speed/size trade-off |

@@ -98,7 +98,7 @@ export const LIMITS = {
 
 // Who renders: 'server' (this process, the default), 'agent' (only render agents on other computers, the server never
 // renders), or 'auto' (an agent when one is online, otherwise this server). See docs/AGENT.md.
-const mode = String(process.env.RENDER_MODE || (ACCOUNTS ? 'agent' : 'server')).toLowerCase(); // with employee accounts the default is 'agent': each video waits for its owner's computer
+const mode = String(process.env.RENDER_MODE || 'server').toLowerCase(); // the server renders (with the FFmpeg step on Rendi when RENDI_API_KEY is set); RENDER_MODE=auto or agent lets each person's own computer render instead
 if (!['server', 'agent', 'auto'].includes(mode)) throw new Error(`RENDER_MODE must be server, agent or auto (got "${mode}")`);
 export const RENDER = {
   mode,

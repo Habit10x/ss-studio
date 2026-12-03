@@ -10,7 +10,7 @@ const INPUTS = { number: '001', hookHtml: '', challengeHtml: 'My own video' };
 
 export async function accounts({ test }) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-accounts-'));
-  const S = await startServer({ dir: root, port: 3150, compPort: 3151, env: { STUDIO_ADMIN_USER: ADMIN.username, STUDIO_ADMIN_PASSWORD: ADMIN.password, AGENT_ONLINE_SECONDS: '6' } });
+  const S = await startServer({ dir: root, port: 3150, compPort: 3151, env: { RENDER_MODE: 'agent', STUDIO_ADMIN_USER: ADMIN.username, STUDIO_ADMIN_PASSWORD: ADMIN.password, AGENT_ONLINE_SECONDS: '6' } });
   const anon = new Api(S.base);
   const signIn = async (username, password) => {
     const r = await anon.post('/api/auth/login', { username, password });
