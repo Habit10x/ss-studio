@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "lucide-all",
+  "name": "Lucide icons (all)",
+  "group": "icons",
+  "kind": "image",
+  "description": "Every Lucide icon (about 2,450 SVGs, ISC licence). To take only some, pick them one by one in the Images tab.",
+  "pageUrl": "https://lucide.dev/icons/",
+  "source": {
+    "type": "lucide"
+  },
+  "license": {
+    "id": "ISC",
+    "attribution": "Lucide Icons and Contributors"
+  }
+}

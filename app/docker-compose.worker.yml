@@ -1,0 +1,27 @@
+# SpeakSharp cloud render worker (any Docker host: Hetzner, Fly, AWS...).  No ports are opened: it only connects out to the Studio.
+#   1. In the Studio: Render computers -> Connect a computer -> name it, Create connection, copy the code.
+#   2. cp .env.worker.example .env   (paste the code into AGENT_CODE)
+#   3. docker compose -f docker-compose.worker.yml up -d --build
+# After the first start the code is no longer needed (it is single use); the permanent token lives in the worker-data volume.
+services:
+  worker:
+    build: .
+    restart: unless-stopped
+    shm_size: "1gb"                       # Chromium needs more than Docker's default 64 MB of shared memory
+    entrypoint: ["/srv/studio/worker-entrypoint.sh"]
+    command: ["node", "agent/agent.mjs"]
+    environment:
+      AGENT_CODE: ${AGENT_CODE:-}
+      AGENT_CONFIG: /worker/config.json
+      AGENT_CACHE: /worker/cache
+      AGENT_NAME: ${AGENT_NAME:-cloud-worker}
+      AGENT_PERFORMANCE: ${AGENT_PERFORMANCE:-maximum}   # a dedicated server: use all of it
+      AGENT_ONLY_PLUGGED_IN: "false"                       # a server has no battery
+      AGENT_AUTOTUNE: "1"                                  # first start runs the speed test and keeps the result
+      AGENT_LOW_PRIORITY: "0"
+      CHROMIUM_NO_SANDBOX: "1"
+    volumes:
+      - worker-data:/worker
+
+volumes:
+  worker-data:

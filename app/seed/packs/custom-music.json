@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "id": "custom-music",
+  "name": "Music collection (your own ZIP or folder)",
+  "group": "music",
+  "kind": "music",
+  "description": "Bulk-import a downloaded music collection under an approved licence (CC0, CC BY ...). Choose the licence and, for CC BY, the credit line.",
+  "source": {
+    "type": "manual-zip",
+    "instructions": "Download the collection and choose its ZIP file (or a folder on the server)."
+  },
+  "license": {
+    "id": "ask",
+    "ask": true
+  },
+  "idPrefix": "music-pack",
+  "tags": [
+    "music"
+  ],
+  "select": {
+    "include": [
+      "**/*"
+    ],
+    "maxFiles": 500
+  }
+}

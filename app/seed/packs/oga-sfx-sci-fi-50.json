@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "id": "oga-sfx-sci-fi-50",
+  "name": "50 CC0 sci-fi SFX",
+  "group": "sfx",
+  "kind": "sfx",
+  "description": "Sci-fi interface and weapon sounds (CC0).",
+  "pageUrl": "https://opengameart.org/content/50-cc0-sci-fi-sfx",
+  "source": {
+    "type": "url-zip",
+    "url": "https://opengameart.org/sites/default/files/sci-fi-sfx.zip"
+  },
+  "license": {
+    "id": "CC0-1.0",
+    "attribution": "OpenGameArt.org contributors (CC0)"
+  },
+  "licenseCheck": {
+    "url": "https://opengameart.org/content/50-cc0-sci-fi-sfx",
+    "pattern": "field-name-field-art-licenses[\\s\\S]{0,400}CC0"
+  },
+  "idPrefix": "sfx-ogascifi",
+  "tags": [
+    "cc0",
+    "opengameart",
+    "sci-fi"
+  ]
+}

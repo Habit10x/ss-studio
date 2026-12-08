@@ -202,7 +202,7 @@ async function handle(spec, comp, entry) {
     log('info', `Rendered ${result.totalFrames} frames in ${((Date.now() - t0) / 1000).toFixed(1)}s (${result.pages} page${result.pages > 1 ? 's' : ''}, ${result.encoder}); uploading ${(fs.statSync(out).size / 1e6).toFixed(1)} MB`);
     clearInterval(timer);
     await report();
-    const meta = Buffer.from(JSON.stringify({ totalFrames: result.totalFrames, duration: result.duration, renderMs: result.ms, layoutWarnings: result.layoutWarnings.map((w) => w.message) })).toString('base64');
+    const meta = Buffer.from(JSON.stringify({ totalFrames: result.totalFrames, duration: result.duration, renderMs: result.ms, layoutWarnings: result.layoutWarnings.map((w) => w.message), engine: result.engine, pages: result.pages, encoder: result.encoder, hybrid: result.hybrid, timings: result.timings })).toString('base64');
     let lastErr;
     for (let attempt = 1; attempt <= 4; attempt++) {
       try {

@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "id": "oga-sfx-digital-63",
+  "name": "63 CC0 digital sound effects",
+  "group": "sfx",
+  "kind": "sfx",
+  "description": "Lasers, phasers and other digital sounds (CC0).",
+  "pageUrl": "https://opengameart.org/content/63-digital-sound-effects-lasers-phasers-space-etc",
+  "source": {
+    "type": "url-zip",
+    "url": "https://opengameart.org/sites/default/files/Digital_SFX_Set.zip"
+  },
+  "license": {
+    "id": "CC0-1.0",
+    "attribution": "OpenGameArt.org contributors (CC0)"
+  },
+  "licenseCheck": {
+    "url": "https://opengameart.org/content/63-digital-sound-effects-lasers-phasers-space-etc",
+    "pattern": "field-name-field-art-licenses[\\s\\S]{0,400}CC0"
+  },
+  "idPrefix": "sfx-ogadigital",
+  "tags": [
+    "cc0",
+    "opengameart",
+    "digital"
+  ]
+}

@@ -2,7 +2,7 @@
 import { h, clear, toast, pill, problemList, stateClass } from './ui.js';
 import { get, post, upload, errMsg, outputUrl } from './api.js';
 
-const STANDARD = ['template_id', 'template_version', 'challenge_number', 'video_url', 'hook_html', 'challenge_html', 'music_id', 'overrides_json', 'row_id'];
+const STANDARD = ['template_id', 'template_version', 'challenge_number', 'video_url', 'hook_html', 'challenge_html', 'music_id', 'sfx_id', 'overrides_json', 'row_id'];
 
 export function createBulk({ getPublished, preview, listPresets, onJobsChanged }) {
   const B = { batch: null, file: null, selected: new Set(), poll: null, previewRow: null };
@@ -17,7 +17,7 @@ export function createBulk({ getPublished, preview, listPresets, onJobsChanged }
   el.append(
     h('label', { text: 'Fallback template (used when a row has no template_id)' }), fallback,
     h('label', { text: 'Upload CSV or XLSX' }), fileIn,
-    h('div', { class: 'note' }, 'Standard columns: ', h('span', { class: 'mono', text: 'template_id, template_version, challenge_number, video_url, hook_html, challenge_html, music_id, params.<key>, overrides_json' }),
+    h('div', { class: 'note' }, 'Standard columns: ', h('span', { class: 'mono', text: 'template_id, template_version, challenge_number, video_url, hook_html, challenge_html, music_id, sfx_id, params.<key>, overrides_json' }),
       '. A blank cell inherits the default, 0 is a real value, NONE disables music. Leading zeros in challenge_number are kept as text. Spreadsheet contents are data; they are never executed. ', h('a', { href: '/api/batches/example.csv', text: 'Download example CSV' }), '. Relative video paths are read from the inputs/ folder.'),
     h('details', {}, h('summary', { text: 'Column mapping (only if your headers are named differently)' }), h('div', { class: 'grid2' }, STANDARD.map((k) => h('div', {}, h('label', { text: k }), mapInputs[k])))),
     h('label', { text: 'Trusted job preset for code overrides (optional)' }), preset,

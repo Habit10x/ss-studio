@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "id": "oga-sfx-rpg-80",
+  "name": "80 CC0 RPG SFX",
+  "group": "sfx",
+  "kind": "sfx",
+  "description": "Swords, spells, doors, footsteps and other fantasy sounds (CC0).",
+  "pageUrl": "https://opengameart.org/content/80-cc0-rpg-sfx",
+  "source": {
+    "type": "url-zip",
+    "url": "https://opengameart.org/sites/default/files/80-CC0-RPG-SFX_0.zip"
+  },
+  "license": {
+    "id": "CC0-1.0",
+    "attribution": "OpenGameArt.org contributors (CC0)"
+  },
+  "licenseCheck": {
+    "url": "https://opengameart.org/content/80-cc0-rpg-sfx",
+    "pattern": "field-name-field-art-licenses[\\s\\S]{0,400}CC0"
+  },
+  "idPrefix": "sfx-ogarpg",
+  "tags": [
+    "cc0",
+    "opengameart",
+    "rpg"
+  ]
+}

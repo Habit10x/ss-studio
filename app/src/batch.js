@@ -18,7 +18,7 @@ const bdir = (id) => safeJoin(DIRS.batches, assertId(id, 'batchId'));
 const batchFile = (id) => path.join(bdir(id), 'batch.json');
 const now = () => new Date().toISOString();
 
-export const STANDARD_COLUMNS = ['template_id', 'template_version', 'challenge_number', 'video_url', 'hook_html', 'challenge_html', 'music_id', 'overrides_json', 'row_id'];
+export const STANDARD_COLUMNS = ['template_id', 'template_version', 'challenge_number', 'video_url', 'hook_html', 'challenge_html', 'music_id', 'sfx_id', 'overrides_json', 'row_id'];
 
 export const EXAMPLE_CSV = `template_id,template_version,challenge_number,video_url,hook_html,challenge_html,music_id,params.revealTime,params.shrinkPercent,params.challengeTop,overrides_json
 T01,1,001,inputs/video1.mp4,Watch carefully,Sell me this pen.,NONE,5,20,120,"{""cornerRadius"":40}"
@@ -93,7 +93,7 @@ async function importSource(src, cache) {
 }
 
 // ---------------------------------------------------------------- validation
-const colName = (field) => (field === 'number' ? 'challenge_number' : field === 'hookHtml' ? 'hook_html' : field === 'challengeHtml' ? 'challenge_html' : field === 'params.musicId' ? 'music_id' : field);
+const colName = (field) => (field === 'number' ? 'challenge_number' : field === 'hookHtml' ? 'hook_html' : field === 'challengeHtml' ? 'challenge_html' : field === 'params.musicId' ? 'music_id' : field === 'params.sfxId' ? 'sfx_id' : field);
 
 /** Validates a spreadsheet and stores it as a batch (state: validated). */
 export async function validateBatch({ buffer, filename, fallbackTemplateId, mapping = {}, presetJobId, owner = '' }) {
@@ -163,6 +163,11 @@ export async function validateBatch({ buffer, filename, fallbackTemplateId, mapp
       if (music.toUpperCase() === 'NONE') columnValues.musicId = 'NONE';
       else { const a = await getAsset(music).catch(() => null); if (!a || !['music', 'sfx'].includes(a.kind)) err('MISSING_ASSET', 'music_id', `The music asset "${music}" does not exist in the library`); else columnValues.musicId = music; }
     }
+    const sfx = cell('sfx_id').trim();
+    if (sfx) {
+      if (sfx.toUpperCase() === 'NONE') columnValues.sfxId = 'NONE';
+      else { const a = await getAsset(sfx).catch(() => null); if (!a || a.kind !== 'sfx') err('MISSING_ASSET', 'sfx_id', `The sound effect "${sfx}" does not exist in the library`); else columnValues.sfxId = sfx; }
+    }
     let overrideValues = {};
     const oj = cell('overrides_json').trim();
     if (oj) {
@@ -188,7 +193,7 @@ export async function validateBatch({ buffer, filename, fallbackTemplateId, mapp
         const { files } = await resolveTemplateFiles({ templateId, version, overrides });
         const layers = [{ name: 'column', values: columnValues }, { name: 'override', values: overrideValues }];
         const asm = await assemble({ template: files, inputs: { number, hookHtml: cell('hook_html'), challengeHtml: cell('challenge_html') }, layers, sourceAssetId });
-        const map = (e) => ({ code: e.code, field: e.field === 'params.musicId' ? 'music_id' : colName(e.field), message: e.message, row: rowNum });
+        const map = (e) => ({ code: e.code, field: colName(e.field), message: e.message, row: rowNum });
         errors.push(...asm.errors.map(map));
         warnings.push(...asm.warnings.map(map));
         if (asm.ok) resolved = { params: asm.params, adjustments: asm.adjustments, sources: asm.sources, presetApplied: !!overrides && Object.keys(overrides).length > 0 };

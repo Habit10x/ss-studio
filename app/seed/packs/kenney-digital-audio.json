@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "id": "kenney-digital-audio",
+  "name": "Kenney: Digital Audio",
+  "group": "sfx",
+  "kind": "sfx",
+  "description": "Digital blips, lasers and power-ups (CC0).",
+  "pageUrl": "https://kenney.nl/assets/digital-audio",
+  "source": {
+    "type": "manual-zip",
+    "instructions": "Open https://kenney.nl/assets/digital-audio, press Download (you can continue without donating), then give the ZIP file to this import."
+  },
+  "license": {
+    "id": "CC0-1.0",
+    "attribution": "Kenney (kenney.nl, CC0)"
+  },
+  "licenseCheck": {
+    "url": "https://kenney.nl/assets/digital-audio",
+    "pattern": "CC0 licensed"
+  },
+  "idPrefix": "sfx-kenney-digital",
+  "tags": [
+    "cc0",
+    "kenney"
+  ]
+}

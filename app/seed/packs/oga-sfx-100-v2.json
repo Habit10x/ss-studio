@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "id": "oga-sfx-100-v2",
+  "name": "100 CC0 SFX #2",
+  "group": "sfx",
+  "kind": "sfx",
+  "description": "One hundred more short sound effects (CC0).",
+  "pageUrl": "https://opengameart.org/content/100-cc0-sfx-2",
+  "source": {
+    "type": "url-zip",
+    "url": "https://opengameart.org/sites/default/files/sfx_100_v2.zip"
+  },
+  "license": {
+    "id": "CC0-1.0",
+    "attribution": "OpenGameArt.org contributors (CC0)"
+  },
+  "licenseCheck": {
+    "url": "https://opengameart.org/content/100-cc0-sfx-2",
+    "pattern": "field-name-field-art-licenses[\\s\\S]{0,400}CC0"
+  },
+  "idPrefix": "sfx-oga100v2",
+  "tags": [
+    "cc0",
+    "opengameart"
+  ]
+}

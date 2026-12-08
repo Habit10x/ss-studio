@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "animate-css",
+  "name": "Animate.css presets (97 animations)",
+  "group": "motion",
+  "kind": "motion",
+  "description": "The ready-made animations of Animate.css (bounce, fade, flip, slide, zoom ...) as motion presets for templates. Animate.css uses the Hippocratic License 2.1, which allows free use but has conditions, so an administrator confirms it once.",
+  "pageUrl": "https://animate.style/",
+  "source": {
+    "type": "animate-css",
+    "version": "4.1.1"
+  },
+  "license": {
+    "id": "Hippocratic-2.1",
+    "name": "Hippocratic License 2.1 (Animate.css)",
+    "url": "https://firstdonoharm.dev/version/2/1/license/",
+    "attributionRequired": true,
+    "allowedUse": "Free to use and modify with attribution, as long as the use respects human rights (read the licence). Keep the licence text with the presets."
+  }
+}

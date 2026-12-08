@@ -71,6 +71,7 @@ async function boot() {
   if (holder) holder.replaceWith(frame);
 
   const assets = payload.assets;
+  const motions = payload.motions || {};
   ctx = {
     stage, frame,
     inputs: Object.freeze({ ...payload.inputs }),
@@ -83,6 +84,24 @@ async function boot() {
       return a.url;
     },
     setRichText(el, html) { el.innerHTML = sanitizeRichText(html); },
+    // Motion presets from the shared library (an asset parameter of kind "motion", or listed in config.requiredAssets).
+    // motion(id) -> { keyframes, options, transformOrigin? } (a copy); animate(el, id, { duration? easing? }) -> a PAUSED
+    // Web Animation at time 0: seek it in renderAt, e.g. anim.currentTime = Math.max(0, (t - startAt) * 1000).
+    motion(id) {
+      const m = motions[id];
+      if (!m) throw new Error(`motion: unknown preset "${id}". Make it an asset parameter (assetKind "motion") or list it in config.requiredAssets.`);
+      return JSON.parse(JSON.stringify(m));
+    },
+    animate(el, id, o = {}) {
+      const m = motions[id];
+      if (!m) throw new Error(`animate: unknown preset "${id}". Make it an asset parameter (assetKind "motion") or list it in config.requiredAssets.`);
+      if (m.transformOrigin) el.style.transformOrigin = m.transformOrigin;
+      const duration = Number.isFinite(o.duration) && o.duration > 0 ? o.duration : (m.options?.duration || 1000);
+      const anim = el.animate(m.keyframes, { duration, easing: o.easing || m.options?.easing || 'linear', fill: 'both' });
+      anim.pause();
+      anim.currentTime = 0;
+      return anim;
+    },
   };
 
   for (const f of payload.fonts) {

@@ -7,11 +7,17 @@ import { createPreviewPanel } from './preview.js';
 import { createBulk } from './bulk.js';
 
 const DEDICATED = new Set(['musicId', 'sfxId', 'originalVolume', 'musicVolume']);
+// options of an asset picker, grouped by the pack they came from (the library can hold thousands of sounds)
+const grouped = (list, value) => {
+  const by = new Map();
+  for (const a of list) { const k = a.packName || ''; if (!by.has(k)) by.set(k, []); by.get(k).push(a); }
+  return [...by].map(([k, items]) => { const opts = items.map((a) => h('option', { value: a.id, selected: a.id === value, text: a.name })); return k ? h('optgroup', { label: k }, opts) : opts; });
+};
 const CODE_TABS = [['html', 'HTML'], ['css', 'CSS'], ['js', 'JS'], ['config', 'JSON'], ['params', 'Params JSON']];
 
 export function createVideoStudio({ library }) {
   const V = {
-    mode: 'single', published: [], jobs: [], videos: [], audio: [],
+    mode: 'single', published: [], jobs: [], videos: [], audio: [], motion: [], images: [], families: [],
     templateId: null, version: null, meta: null, ver: null, config: null, configErr: null,
     sourceAssetId: null, number: '001', hook: '', challenge: 'How would you respond?',
     music: '', sfx: '', params: {}, sources: {}, code: null, base: null, codeTab: 'js', jobId: null, job: null, poll: null,
@@ -55,6 +61,9 @@ export function createVideoStudio({ library }) {
   async function loadSources() {
     V.videos = await get('/api/assets?kind=video');
     V.audio = [...(await get('/api/assets?kind=music')), ...(await get('/api/assets?kind=sfx'))];
+    V.motion = (await get('/api/library/assets?kind=motion&limit=500')).items;
+    V.images = (await get('/api/library/assets?kind=image&limit=500')).items;
+    V.families = await get('/api/library/families');
   }
   function renderTplList() {
     clear(tplList);
@@ -141,7 +150,7 @@ export function createVideoStudio({ library }) {
     const mus = V.audio.filter((a) => a.kind === 'music'); const sfx = V.audio.filter((a) => a.kind === 'sfx');
     const defMusic = V.config?.defaults?.musicId;
     const sel = (value, set, list, inheritLabel) => h('select', { onChange: (e) => { set(e.target.value); onChange(); } },
-      h('option', { value: '', selected: value === '', text: inheritLabel }), h('option', { value: 'NONE', selected: value === 'NONE', text: 'NONE (no track)' }), list.map((a) => h('option', { value: a.id, selected: a.id === value, text: a.name })));
+      h('option', { value: '', selected: value === '', text: inheritLabel }), h('option', { value: 'NONE', selected: value === 'NONE', text: 'NONE (no track)' }), grouped(list, value));
     const vol = (key, label) => {
       const spec = { key, type: 'number', min: 0, max: 1, step: 0.05, label };
       const def = V.config?.defaults?.[key] ?? (key === 'musicVolume' ? 0.15 : 1);
@@ -181,6 +190,9 @@ export function createVideoStudio({ library }) {
     } else if (spec.type === 'select') {
       const sel = h('select', { onChange: (e) => commit(e.target.value) }, spec.options.map((o) => h('option', { value: o, text: o })));
       inputs = [sel]; update = () => { sel.value = cur(); };
+    } else if (spec.type === 'font') {
+      const sel = h('select', { onChange: (e) => commit(e.target.value) }, V.families.map((f) => h('option', { value: f.family, text: f.family })));
+      inputs = [sel]; update = () => { const c = String(cur()); if (![...sel.options].some((o) => o.value === c)) sel.append(h('option', { value: c, text: `${c} (not in the library)` })); sel.value = c; };
     } else if (spec.type === 'checkbox') {
       const cb = h('input', { type: 'checkbox', onChange: (e) => commit(e.target.checked) });
       inputs = [h('label', { class: 'inline' }, cb, spec.label)]; update = () => { cb.checked = !!cur(); };
@@ -189,8 +201,8 @@ export function createVideoStudio({ library }) {
       const txt = h('input', { placeholder: '#rrggbb', onChange: (e) => commit(e.target.value) });
       inputs = [pick, txt]; update = () => { const v = String(cur()); txt.value = v; if (/^#[0-9a-f]{6}$/i.test(v)) pick.value = v; };
     } else if (spec.type === 'asset') {
-      const list = V.audio.filter((a) => (spec.assetKind === 'sfx' ? a.kind === 'sfx' : a.kind === 'music' || a.kind === 'sfx'));
-      const sel = h('select', { onChange: (e) => commit(e.target.value === '' ? def : e.target.value) }, h('option', { value: '', text: 'Template default' }), h('option', { value: 'NONE', text: 'NONE' }), list.map((a) => h('option', { value: a.id, text: a.name })));
+      const list = spec.assetKind === 'motion' ? V.motion : spec.assetKind === 'image' ? V.images : V.audio.filter((a) => (spec.assetKind === 'sfx' ? a.kind === 'sfx' : a.kind === 'music' || a.kind === 'sfx'));
+      const sel = h('select', { onChange: (e) => commit(e.target.value === '' ? def : e.target.value) }, h('option', { value: '', text: 'Template default' }), h('option', { value: 'NONE', text: 'NONE' }), grouped(list, ''));
       inputs = [sel]; update = () => { sel.value = Object.hasOwn(V.params, key) ? (V.params[key] === null ? 'NONE' : V.params[key]) : ''; };
     } else {
       const txt = h('input', { maxlength: spec.maxLength ?? 200, onInput: (e) => commit(e.target.value) });

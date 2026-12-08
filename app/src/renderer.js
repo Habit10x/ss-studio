@@ -4,12 +4,14 @@
 import { chromium } from 'playwright';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { VIDEO, LIMITS, PERF, CHROMIUM_NO_SANDBOX, SINGLE_PORT } from './config.js';
 import { EMBEDDED_LOCAL_HOST } from './composition-server.js';
 import { rendiEnabled } from './rendi.js';
 import { RenderError, CancelledError } from './errors.js';
+import { usedFontAssets } from './font-use.js';
 import { moveFileAtomic, redactUrl } from './store.js';
 import { spoolFrames, spoolSelected, extractFrame, buildAudioPlan, startEncoder, verifyOutput, frameName, chooseEncoder, probeMedia } from './ffmpeg.js';
 import { planHybrid, pickSamples, sourceFramesNeeded, captureHybridInputs, browserJobs, captureBrowserFrames, composeHybrid, prepareVerify, verifyHybrid } from './hybrid.js';
@@ -66,21 +68,27 @@ export async function closeBrowser() {
 const firstLine = (e) => String(e?.message || e).replace(/^page\.evaluate:\s*/, '').replace(/^Error:\s*/, '').split('\n')[0];
 
 /** Ids of the font assets a template actually uses (same rule the renderer applies), so an agent downloads only those. */
-export function usedFontIds(assets, template, config) {
-  const hay = `${template.css}\n${template.html}\n${template.js}`.toLowerCase();
-  const wanted = new Set((config.fonts || []).map((f) => f.toLowerCase()));
-  return Object.values(assets).filter((a) => a.kind === 'font' && a.family && (wanted.has(a.family.toLowerCase()) || hay.includes(a.family.toLowerCase()))).map((a) => a.id);
+export function usedFontIds(assets, template, config, params) {
+  return usedFontAssets(assets, template, config, params).map((a) => a.id);
 }
 
-function selectFonts(assets, template, config, token) {
-  const hay = `${template.css}\n${template.html}\n${template.js}`.toLowerCase();
-  const wanted = new Set((config.fonts || []).map((f) => f.toLowerCase()));
+function selectFonts(assets, template, config, token, params) {
   const out = [];
-  for (const a of Object.values(assets)) {
-    if (a.kind !== 'font' || !a.family) continue;
-    if (!(wanted.has(a.family.toLowerCase()) || hay.includes(a.family.toLowerCase()))) continue;
+  for (const a of usedFontAssets(assets, template, config, params)) {
     const ext = path.extname(a.path).toLowerCase();
     out.push({ id: a.id, family: a.family, weight: a.weight || 400, style: a.style || 'normal', url: `/s/${token}/assets/${a.id}`, format: ext === '.woff2' ? 'woff2' : ext === '.woff' ? 'woff' : ext === '.otf' ? 'opentype' : 'truetype' });
+  }
+  return out;
+}
+
+/** Motion presets (small JSON library assets) a template uses, by id, so ctx.motion() / ctx.animate() can read them synchronously. */
+function motionPresets(assets, config, params) {
+  const ids = new Set([...(config.requiredAssets || []), ...(config.optionalAssets || []), ...Object.values(params || {}).filter((v) => typeof v === 'string')]);
+  const out = {};
+  for (const id of ids) {
+    const a = assets[id];
+    if (a?.kind !== 'motion') continue;
+    try { out[id] = JSON.parse(readFileSync(a.path, 'utf8')); } catch (e) { throw new RenderError('BAD_ASSET', `The motion preset "${id}" could not be read: ${e.message}`); }
   }
   return out;
 }
@@ -99,7 +107,7 @@ function buildPayload({ token, template, config, inputs, params, frameCount, sou
     template: { html: template.html, css: template.css },
     config: { layoutChecks: config.layoutChecks || [] },
     inputs, params, fonts, prefetch: !!prefetch,
-    assets: used,
+    assets: used, motions: motionPresets(assets, config, params),
     source: { duration: frameCount / VIDEO.fps, width: source.meta.width, height: source.meta.height, hasAudio: !!source.meta.hasAudio, fps: VIDEO.fps, frameCount },
   };
 }
@@ -140,7 +148,8 @@ export function resolveAudioEvents(rawEvents, { assets, total }) {
     if (volume <= 0) { warnings.push(`${where}: volume is 0, so "${e.assetId}" is skipped`); return; }
     if (start >= total - 1e-6) { warnings.push(`${where}: starts after the end of the video and is skipped`); return; }
     if (duration <= 0) return;
-    events.push({ path: asset.path, assetId: e.assetId, start, offset, duration: Math.min(duration, total - start), volume, loop: e.loop === true, fadeIn, fadeOut, fileDuration: asset.meta?.duration || 0 });
+    const gain = Number.isFinite(asset.gainDb) ? 10 ** (asset.gainDb / 20) : 1; // pack audio is levelled at import (see computeGainDb); uploads have no gainDb
+    events.push({ path: asset.path, assetId: e.assetId, start, offset, duration: Math.min(duration, total - start), volume: Math.min(4, volume * gain), loop: e.loop === true, fadeIn, fadeOut, fileDuration: asset.meta?.duration || 0 });
   });
   return { events, warnings };
 }
@@ -460,7 +469,7 @@ async function renderVideoOnce(o) {
     mark.decoded = performance.now();
     if (signal?.aborted) throw new CancelledError();
 
-    const fonts = selectFonts(assets, template, config, token);
+    const fonts = selectFonts(assets, template, config, token, params);
     const shotOpt = { format: o.capture ?? PERF.capture, jpegQuality: o.jpegQuality ?? PERF.jpegQuality };
     const payload = buildPayload({ token, template, config, inputs, params, frameCount, source, assets, fonts, prefetch: wantHybrid ? false : (o.prefetch ?? PERF.prefetch) });
     comp.register({ token, payload, templateJs: template.js, framesDir, sourceFile: null, assetFiles: sessionAssetFiles(assets, config, fonts) });
@@ -595,7 +604,7 @@ export async function renderStills(o) {
       }
       return null;
     };
-    const fonts = selectFonts(assets, template, config, token);
+    const fonts = selectFonts(assets, template, config, token, params);
     const payload = buildPayload({ token, template, config, inputs, params, frameCount, source, assets, fonts });
     comp.register({ token, payload, templateJs: template.js, framesDir: null, frameProvider: provider, assetFiles: sessionAssetFiles(assets, config, fonts), ephemeral: true });
     const browser = await getBrowser();
@@ -638,7 +647,7 @@ export async function analyzeFastRender(o) {
   let context;
   try {
     const frameCount = Math.max(1, source.normFrames || Math.round(source.meta.duration * VIDEO.fps));
-    const fonts = selectFonts(assets, template, config, token);
+    const fonts = selectFonts(assets, template, config, token, params);
     const payload = buildPayload({ token, template, config, inputs, params, frameCount, source, assets, fonts });
     comp.register({ token, payload, templateJs: template.js, framesDir: null, frameProvider: async () => null, assetFiles: sessionAssetFiles(assets, config, fonts), ephemeral: true });
     const browser = await getBrowser();
@@ -660,7 +669,7 @@ export async function analyzeFastRender(o) {
 export function registerPreviewSession({ template, config, inputs, params, source, assets, comp, previewFile }) {
   const token = crypto.randomUUID();
   const frameCount = Math.max(1, source.normFrames || Math.round(source.meta.duration * VIDEO.fps));
-  const fonts = selectFonts(assets, template, config, token);
+  const fonts = selectFonts(assets, template, config, token, params);
   const payload = buildPayload({ token, template, config, inputs, params, frameCount, source, assets, fonts });
   comp.register({ token, payload, templateJs: template.js, sourceFile: previewFile, assetFiles: sessionAssetFiles(assets, config, fonts), ephemeral: true });
   return { token, url: comp.publicRunnerUrl(token, 'preview'), frameCount };

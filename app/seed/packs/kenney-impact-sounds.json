@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "id": "kenney-impact-sounds",
+  "name": "Kenney: Impact Sounds",
+  "group": "sfx",
+  "kind": "sfx",
+  "description": "Hits, thuds and collisions (CC0).",
+  "pageUrl": "https://kenney.nl/assets/impact-sounds",
+  "source": {
+    "type": "manual-zip",
+    "instructions": "Open https://kenney.nl/assets/impact-sounds, press Download (you can continue without donating), then give the ZIP file to this import."
+  },
+  "license": {
+    "id": "CC0-1.0",
+    "attribution": "Kenney (kenney.nl, CC0)"
+  },
+  "licenseCheck": {
+    "url": "https://kenney.nl/assets/impact-sounds",
+    "pattern": "CC0 licensed"
+  },
+  "idPrefix": "sfx-kenney-impact",
+  "tags": [
+    "cc0",
+    "kenney"
+  ]
+}

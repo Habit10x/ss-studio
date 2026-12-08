@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "id": "wyzowl-sfx-kit",
+  "name": "Wyzowl free SFX kit",
+  "group": "sfx",
+  "kind": "sfx",
+  "description": "Wyzowl's free sound effects pack. Wyzowl publishes its own terms (not a standard licence), so an administrator reads them and confirms before importing.",
+  "pageUrl": "https://wyzowl.com/free-sound-effects/",
+  "source": {
+    "type": "manual-zip",
+    "instructions": "Download the free SFX kit from https://wyzowl.com/free-sound-effects/ and give the ZIP file to this import."
+  },
+  "license": {
+    "id": "LicenseRef-Wyzowl",
+    "name": "Wyzowl free sound effects terms (read them on wyzowl.com)",
+    "url": "https://wyzowl.com/free-sound-effects/",
+    "attributionRequired": false,
+    "allowedUse": "As stated by Wyzowl on its site when the pack was downloaded: confirm that they cover your use before relying on these sounds.",
+    "attribution": "Wyzowl"
+  },
+  "idPrefix": "sfx-wyzowl",
+  "tags": [
+    "wyzowl"
+  ]
+}

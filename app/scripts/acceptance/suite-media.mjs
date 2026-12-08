@@ -117,7 +117,8 @@ export async function media({ api, server, test, state, notDone }) {
     assert(up.ok && up.data.meta.sha256 && up.data.meta.license.includes('OFL') && up.data.meta.sourceUrl, 'licence, source, hash stored');
     assert(!/Pacifico Test/.test(await warnText()), 'no warning after import');
     const lib = (await api.get('/api/library')).data;
-    assert(lib.assets.some((a) => a.family === 'Pacifico Test') && lib.recipes.motion.length >= 5 && lib.recipes.motion.every((m) => m.snippet.length > 20), 'registry lists it; motion recipes carry copyable code');
+    const fonts = (await api.get('/api/library/assets?kind=font&q=Pacifico')).data.items;
+    assert(fonts.some((a) => a.family === 'Pacifico Test') && lib.recipes.motion.length >= 5 && lib.recipes.motion.every((m) => m.snippet.length > 20), 'registry lists it; motion recipes carry copyable code');
     return 'warned, then clear';
   });
   await test('A08', 'no external network during render: template requests are blocked and reported; a normal render makes none', async () => {

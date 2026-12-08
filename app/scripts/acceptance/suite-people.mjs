@@ -141,7 +141,7 @@ export async function people({ test }) {
       eq((await ben.get(`/api/assets/${annaSrc.id}/content`, { raw: true })).status, 404, 'nor download it');
       eq((await ben.get(`/api/assets/${annaSrc.id}/proxy`, { raw: true })).status, 404, 'nor stream its preview');
       assert(!(await ben.get('/api/assets?kind=video')).data.some((a) => a.id === annaSrc.id), 'it is not in his video list');
-      assert(!(await ben.get('/api/library')).data.assets.some((a) => a.id === annaSrc.id), 'nor on the shared library page');
+      assert(!(await ben.get('/api/library/assets?limit=500')).data.items.some((a) => a.id === annaSrc.id), 'nor on the shared library page');
       eq((await ben.post('/api/jobs', { templateId: 'T02', sourceAssetId: annaSrc.id, inputs: INPUTS, params: { ctaDuration: 1 } })).status, 404, 'Ben cannot make a video from it');
       const again = await ben.upload('/api/assets', path.join(SAMPLES, 'short.mp4'), { kind: 'video', name: 'short.mp4', dedupe: 'true', license: 'generated' });
       assert(again.ok && again.data.meta.id !== annaSrc.id, 'uploading the same file gives Ben his own copy, not Anna\'s');

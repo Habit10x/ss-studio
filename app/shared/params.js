@@ -8,11 +8,13 @@
 // Keys that exist only in `defaults` are template-internal.
 import { sanitizeRichText, isBlankRichText } from './sanitize.js';
 
-export const PARAM_TYPES = ['number', 'range', 'select', 'checkbox', 'text', 'color', 'asset'];
+export const PARAM_TYPES = ['number', 'range', 'select', 'checkbox', 'text', 'color', 'asset', 'font'];
 const KEY_RE = /^[A-Za-z_][A-Za-z0-9_]{0,40}$/;
 const HEX_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
 const ASSET_ID_RE = /^[A-Za-z0-9._-]{1,80}$/;
-const ASSET_KINDS = ['music', 'sfx', 'image', 'font'];
+const ASSET_KINDS = ['music', 'sfx', 'image', 'font', 'motion'];
+// a font family from the shared library (it ends up inside a CSS font-family, so nothing but letters, digits, spaces and a few marks)
+const FONT_FAMILY_RE = /^[\p{L}\p{N}][\p{L}\p{N} ._+-]{0,79}$/u;
 
 /** Engine params every template honours. The job form sets them through dedicated fields. */
 export const RESERVED = {
@@ -67,6 +69,10 @@ export function coerceValue(spec, raw) {
     case 'asset': {
       if (raw === null || (typeof raw === 'string' && raw.trim().toUpperCase() === 'NONE')) return ok(null);
       return typeof raw === 'string' && ASSET_ID_RE.test(raw.trim()) ? ok(raw.trim()) : bad('must be an asset id or NONE');
+    }
+    case 'font': {
+      const v = typeof raw === 'string' ? raw.trim() : '';
+      return FONT_FAMILY_RE.test(v) ? ok(v) : bad('must be a font family name from the shared library');
     }
     default:
       return bad(`unsupported parameter type "${spec.type}"`);

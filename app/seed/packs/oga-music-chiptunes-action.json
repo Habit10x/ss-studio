@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "id": "oga-music-chiptunes-action",
+  "name": "5 Chiptunes (Action) by Juhani Junkala",
+  "group": "music",
+  "kind": "music",
+  "description": "Five energetic chiptune tracks (CC0).",
+  "pageUrl": "https://opengameart.org/content/5-chiptunes-action",
+  "source": {
+    "type": "url-zip",
+    "url": "https://opengameart.org/sites/default/files/5%20Action%20Chiptunes%20By%20Juhani%20Junkala.zip"
+  },
+  "license": {
+    "id": "CC0-1.0",
+    "attribution": "OpenGameArt.org contributors (CC0)"
+  },
+  "licenseCheck": {
+    "url": "https://opengameart.org/content/5-chiptunes-action",
+    "pattern": "field-name-field-art-licenses[\\s\\S]{0,400}CC0"
+  },
+  "idPrefix": "music-junkala",
+  "tags": [
+    "cc0",
+    "opengameart",
+    "chiptune",
+    "action"
+  ]
+}

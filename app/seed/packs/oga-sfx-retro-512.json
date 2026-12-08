@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "id": "oga-sfx-retro-512",
+  "name": "The Essential Retro Video Game SFX (512 sounds)",
+  "group": "sfx",
+  "kind": "sfx",
+  "description": "512 retro, 8-bit style sound effects (CC0). Large: this is the biggest pack.",
+  "pageUrl": "https://opengameart.org/content/512-sound-effects-8-bit-style",
+  "source": {
+    "type": "url-zip",
+    "url": "https://opengameart.org/sites/default/files/The%20Essential%20Retro%20Video%20Game%20Sound%20Effects%20Collection%20%5B512%20sounds%5D.zip"
+  },
+  "license": {
+    "id": "CC0-1.0",
+    "attribution": "OpenGameArt.org contributors (CC0)"
+  },
+  "licenseCheck": {
+    "url": "https://opengameart.org/content/512-sound-effects-8-bit-style",
+    "pattern": "field-name-field-art-licenses[\\s\\S]{0,400}CC0"
+  },
+  "idPrefix": "sfx-ogaretro",
+  "tags": [
+    "cc0",
+    "opengameart",
+    "retro",
+    "8-bit"
+  ]
+}

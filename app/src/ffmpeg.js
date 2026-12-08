@@ -102,6 +102,32 @@ export function assertUsableAudio(meta) {
   return meta;
 }
 
+/**
+ * Integrated loudness (LUFS, EBU R128) and sample peak (dBFS) of an audio file. `lufs` is null for clips too short
+ * to measure (under about 0.4 s). Resolves with null when FFmpeg cannot analyse the file.
+ */
+export async function measureLoudness(file, { signal } = {}) {
+  const r = await runProcess(BIN.ffmpeg, ['-hide_banner', '-nostdin', '-nostats', '-i', file, '-vn', '-af', 'ebur128=framelog=quiet,volumedetect', '-f', 'null', '-'], { signal });
+  if (r.code !== 0) return null;
+  const lufs = /\n\s*I:\s+(-?\d+(?:\.\d+)?)\s+LUFS/.exec(`\n${r.stderr}`);
+  const peak = /max_volume:\s+(-?\d+(?:\.\d+)?)\s+dB/.exec(r.stderr);
+  if (!peak) return null;
+  return { lufs: lufs ? Number(lufs[1]) : null, peakDb: Number(peak[1]) };
+}
+
+// Level every imported pack aims for. Music is matched by loudness (a quiet and a loud track end up equally loud under the
+// same musicVolume); a short effect has no meaningful loudness, so it is matched by its peak.
+export const NORMALIZE = { musicLufs: -14, sfxPeakDb: -3, maxBoostDb: 12, maxCutDb: -24, headroomDb: -1 };
+
+/** Gain in dB to bring a measured clip to the shared level; 0 when it cannot be measured. Never pushes the peak over -1 dBFS. */
+export function computeGainDb(kind, m) {
+  if (!m || !Number.isFinite(m.peakDb)) return 0;
+  let g = kind === 'music' && Number.isFinite(m.lufs) ? NORMALIZE.musicLufs - m.lufs : NORMALIZE.sfxPeakDb - m.peakDb;
+  g = Math.min(g, NORMALIZE.headroomDb - m.peakDb, NORMALIZE.maxBoostDb);
+  g = Math.max(g, NORMALIZE.maxCutDb);
+  return Math.round(g * 10) / 10;
+}
+
 /** Crop warning when a source of another aspect ratio is covered into 9:16. */
 export function cropInfo(meta) {
   const s = Math.max(VIDEO.width / meta.width, VIDEO.height / meta.height);

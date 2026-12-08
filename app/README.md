@@ -40,7 +40,7 @@ If FFmpeg is not on `PATH`, set `FFMPEG_PATH` and `FFPROBE_PATH`.
 
 **Video Studio → Bulk** — choose a fallback template, upload a CSV or XLSX, optionally map your column names, validate, look at each row's problems and preview any row, then generate the valid rows. Rows render one after another; one failure never stops the rest. Retry failed rows, download each video, a ZIP of everything finished, or the failure report.
 
-**Shared Library** — Motion recipes (Anime.js / Web Animations, with copyable code and live loops), Fonts (preview with your own text, licence shown), Music, SFX (play, trim / offset / volume / loop / fades with a copyable `getAudioEvents` entry), Images / icons, Typography recipes. Importing records the licence, source, attribution and allowed use and requires you to confirm rights for audio. Links to Google Fonts, Freesound, Mixkit, Pixabay, Pexels, Unsplash and Lucide are for discovery only: download, check the licence, import.
+**Shared Library** — Motion (Anime.js recipes and imported preset animations, with live loops), Fonts (preview with your own text, licence shown), Music, SFX (play, trim / offset / volume / loop / fades with a copyable `getAudioEvents` entry), Images / icons, Typography recipes and **Packs**. Lists are searched and paged, so the library can hold thousands of assets. Administrators fill it from approved sources (font catalogue, Lucide, Kenney, OpenGameArt CC0, Animate.css, Wikimedia Commons, their own ZIPs) with the licence recorded and sound levelled: see [docs/LIBRARY.md](docs/LIBRARY.md). A file you downloaded yourself can still be imported one at a time, with its licence and your confirmation of rights.
 
 ## Batch spreadsheet
 

@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "id": "kenney-interface-sounds",
+  "name": "Kenney: Interface Sounds",
+  "group": "sfx",
+  "kind": "sfx",
+  "description": "Interface beeps, clicks and confirmations (CC0).",
+  "pageUrl": "https://kenney.nl/assets/interface-sounds",
+  "source": {
+    "type": "manual-zip",
+    "instructions": "Open https://kenney.nl/assets/interface-sounds, press Download (you can continue without donating), then give the ZIP file to this import."
+  },
+  "license": {
+    "id": "CC0-1.0",
+    "attribution": "Kenney (kenney.nl, CC0)"
+  },
+  "licenseCheck": {
+    "url": "https://kenney.nl/assets/interface-sounds",
+    "pattern": "CC0 licensed"
+  },
+  "idPrefix": "sfx-kenney-interface",
+  "tags": [
+    "cc0",
+    "kenney"
+  ]
+}

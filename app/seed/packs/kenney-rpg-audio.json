@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "id": "kenney-rpg-audio",
+  "name": "Kenney: RPG Audio",
+  "group": "sfx",
+  "kind": "sfx",
+  "description": "Fantasy game sounds: swords, cloth, coins (CC0).",
+  "pageUrl": "https://kenney.nl/assets/rpg-audio",
+  "source": {
+    "type": "manual-zip",
+    "instructions": "Open https://kenney.nl/assets/rpg-audio, press Download (you can continue without donating), then give the ZIP file to this import."
+  },
+  "license": {
+    "id": "CC0-1.0",
+    "attribution": "Kenney (kenney.nl, CC0)"
+  },
+  "licenseCheck": {
+    "url": "https://kenney.nl/assets/rpg-audio",
+    "pattern": "CC0 licensed"
+  },
+  "idPrefix": "sfx-kenney-rpg",
+  "tags": [
+    "cc0",
+    "kenney"
+  ]
+}

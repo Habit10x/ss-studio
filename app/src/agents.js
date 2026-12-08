@@ -121,6 +121,9 @@ export async function authenticate(token) {
   return null;
 }
 
+/** What the agent last said about its computer (heartbeat), or null. */
+export const infoOf = (agentId) => seen.get(agentId)?.info || null;
+
 // A helper that is online but does not ask for work (it is on battery, short of memory or disk, or still setting up) must not leave a
 // queued video waiting in silence. claimAt = when it last asked (or when it first appeared); HOLD_MS without asking while idle = holding.
 const claimAt = new Map();

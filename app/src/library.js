@@ -1,4 +1,4 @@
-// Shared Library: immutable, ID-addressed assets (video sources, music, SFX, images/icons, fonts).
+// Shared Library: immutable, ID-addressed assets (video sources, music, SFX, images/icons, fonts, motion presets).
 // Every asset has a licence record, a sha256 and lives in data/assets/<id>/. Assets are never deleted or
 // overwritten: jobs reference them by id and by hash.
 import fs from 'node:fs/promises';
@@ -6,20 +6,23 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { DIRS, LIMITS, BIN, VIDEO } from './config.js';
 import { ApiError, RenderError } from './errors.js';
-import { uuid, safeJoin, assertId, writeJsonAtomic, readJson, listDirs, sha256File, moveFileAtomic, exists } from './store.js';
-import { probeMedia, assertUsableVideo, assertUsableAudio, countNormalizedFrames, normalizeFilter, runProcess } from './ffmpeg.js';
+import { uuid, safeJoin, assertId, writeJsonAtomic, readJson, listDirs, sha256File, moveFileAtomic, exists, withLock } from './store.js';
+import { probeMedia, assertUsableVideo, assertUsableAudio, countNormalizedFrames, normalizeFilter, runProcess, measureLoudness, computeGainDb } from './ffmpeg.js';
 import { mimeFor } from './composition-server.js';
 import { loadSeedLibrary } from './seed.js';
+import { validateMotion } from './motion.js';
 
-export const KINDS = ['video', 'music', 'sfx', 'image', 'font'];
+export const KINDS = ['video', 'music', 'sfx', 'image', 'font', 'motion'];
 const EXT = {
   video: ['.mp4', '.mov', '.m4v', '.webm', '.mkv'],
-  music: ['.mp3', '.wav', '.m4a', '.aac'],
-  sfx: ['.mp3', '.wav', '.m4a', '.aac'],
+  music: ['.mp3', '.wav', '.m4a', '.aac', '.ogg', '.flac'],
+  sfx: ['.mp3', '.wav', '.m4a', '.aac', '.ogg', '.flac'],
   image: ['.png', '.jpg', '.jpeg', '.webp', '.svg'],
   font: ['.woff2', '.woff', '.ttf', '.otf'],
+  motion: ['.json'],
 };
-const CAP = { video: () => LIMITS.maxVideoBytes, music: () => LIMITS.maxAudioBytes, sfx: () => LIMITS.maxAudioBytes, image: () => LIMITS.maxImageBytes, font: () => LIMITS.maxFontBytes };
+export const EXTENSIONS = EXT;
+const CAP = { video: () => LIMITS.maxVideoBytes, music: () => LIMITS.maxAudioBytes, sfx: () => LIMITS.maxAudioBytes, image: () => LIMITS.maxImageBytes, font: () => LIMITS.maxFontBytes, motion: () => LIMITS.maxMotionBytes };
 
 const assetDir = (id) => safeJoin(DIRS.assets, assertId(id, 'assetId'));
 
@@ -39,25 +42,91 @@ export async function requireAsset(id, kinds) {
 
 import { canSee, cleanPerson } from './people.js';
 
+// ---------------------------------------------------------------- index
+// Assets are immutable, so a meta.json never changes once it has been read. The index reads each one once and, on later
+// calls, only the folders that appeared since. Listing and searching stay fast with thousands of assets, and assets that
+// another process added (the pack importer on the command line) show up without a restart.
+const index = { dir: '', metas: new Map(), byHash: new Map() };
+function remember(m) {
+  index.metas.set(m.id, m);
+  if (m.sha256 && !m.builtin && m.kind !== 'video') index.byHash.set(`${m.kind}:${m.sha256}`, m);
+}
+async function loadIndex() {
+  if (index.dir !== DIRS.assets) { index.dir = DIRS.assets; index.metas.clear(); index.byHash.clear(); }
+  const ids = await listDirs(DIRS.assets);
+  const present = new Set(ids);
+  for (const [id, m] of [...index.metas]) if (!present.has(id)) { index.metas.delete(id); index.byHash.delete(`${m.kind}:${m.sha256}`); }
+  const fresh = ids.filter((id) => !index.metas.has(id));
+  for (let i = 0; i < fresh.length; i += 64) {
+    await Promise.all(fresh.slice(i, i + 64).map(async (id) => {
+      const m = await readJson(path.join(DIRS.assets, id, 'meta.json'), null).catch(() => null);
+      if (m && m.id === id) remember(m);
+    }));
+  }
+  return index;
+}
+
+const queryWords = (q) => String(q || '').toLowerCase().split(/\s+/).filter(Boolean);
+function matchesQuery(m, words, pack) {
+  if (pack && m.pack !== pack) return false;
+  if (!words.length) return true;
+  const hay = `${m.name} ${m.family || ''} ${(m.tags || []).join(' ')} ${m.license || ''} ${m.packName || ''} ${m.id}`.toLowerCase();
+  return words.every((w) => hay.includes(w));
+}
+const byShownOrder = (a, b) => (b.builtin ? 0 : 1) - (a.builtin ? 0 : 1) || a.name.localeCompare(b.name);
+
 /** `forPerson` hides other people's source videos (fonts, music, images and the like are shared); omit it for internal use. */
-export async function listAssets({ kind, q, forPerson } = {}) {
+export async function listAssets({ kind, q, pack, forPerson } = {}) {
+  const words = queryWords(q);
   const out = [];
-  for (const id of await listDirs(DIRS.assets)) {
-    const m = await readJson(path.join(DIRS.assets, id, 'meta.json'), null).catch(() => null);
-    if (!m) continue;
+  for (const m of (await loadIndex()).metas.values()) {
     if (kind && m.kind !== kind) continue;
     if (forPerson !== undefined && m.kind === 'video' && !canSee(m.owner, forPerson)) continue;
-    if (q) {
-      const hay = `${m.name} ${m.family || ''} ${(m.tags || []).join(' ')} ${m.license || ''}`.toLowerCase();
-      if (!q.toLowerCase().split(/\s+/).every((w) => hay.includes(w))) continue;
-    }
-    out.push(m);
+    if (matchesQuery(m, words, pack)) out.push(m);
   }
-  return out.sort((a, b) => (b.builtin ? 0 : 1) - (a.builtin ? 0 : 1) || a.name.localeCompare(b.name));
+  return out.sort(byShownOrder);
+}
+
+/** One page of a search, with the packs (and their counts) that exist for the kind, for a filter menu. */
+export async function searchAssets({ kind, q, pack, forPerson, limit = 60, offset = 0 } = {}) {
+  const ofKind = await listAssets({ kind, forPerson });
+  const words = queryWords(q);
+  const hits = ofKind.filter((m) => matchesQuery(m, words, pack));
+  const packs = new Map();
+  for (const m of ofKind) if (m.pack) packs.set(m.pack, { id: m.pack, name: m.packName || m.pack, count: (packs.get(m.pack)?.count || 0) + 1 });
+  const lim = Math.min(500, Math.max(1, Number(limit) || 60));
+  const off = Math.max(0, Number(offset) || 0);
+  return { items: hits.slice(off, off + lim), total: hits.length, offset: off, limit: lim, packs: [...packs.values()].sort((a, b) => a.name.localeCompare(b.name)) };
+}
+
+/** Number of shared assets (not source videos) per kind. */
+export async function libraryCounts() {
+  const out = {};
+  for (const m of (await loadIndex()).metas.values()) if (m.kind !== 'video') out[m.kind] = (out[m.kind] || 0) + 1;
+  return out;
+}
+
+/** How many assets each pack has put into the library (for the pack list). */
+export async function packCounts() {
+  const out = {};
+  for (const m of (await loadIndex()).metas.values()) if (m.pack) out[m.pack] = (out[m.pack] || 0) + 1;
+  return out;
 }
 
 export async function fontFamilies() {
   return [...new Set((await listAssets({ kind: 'font' })).map((f) => f.family).filter(Boolean))];
+}
+
+/** Font families with the weights that are installed, for the family pickers. */
+export async function fontCatalogue() {
+  const fam = new Map();
+  for (const f of await listAssets({ kind: 'font' })) {
+    if (!f.family) continue;
+    const e = fam.get(f.family) || { family: f.family, weights: [], license: f.license || '', licenseId: f.licenseId || '', pack: f.pack || '' };
+    if (!e.weights.includes(f.weight || 400)) e.weights.push(f.weight || 400);
+    fam.set(f.family, e);
+  }
+  return [...fam.values()].map((e) => ({ ...e, weights: e.weights.sort((a, b) => a - b) })).sort((a, b) => a.family.localeCompare(b.family));
 }
 
 /** Resolves asset ids to render-ready objects (absolute paths) for the renderer. */
@@ -70,9 +139,10 @@ export async function resolveAssets(ids) {
   return out;
 }
 
-export async function fontAssetsForRender() {
+/** Font assets with absolute paths; `isUsed(family)` narrows them to the families a render needs. */
+export async function fontAssetsForRender(isUsed) {
   const out = {};
-  for (const m of await listAssets({ kind: 'font' })) out[m.id] = { ...m, path: assetFile(m), mime: m.mime };
+  for (const m of await listAssets({ kind: 'font' })) if (!isUsed || isUsed(m.family)) out[m.id] = { ...m, path: assetFile(m), mime: m.mime };
   return out;
 }
 
@@ -142,15 +212,24 @@ export async function createAsset(tmpFile, o) {
     license: String(o.license || '').slice(0, 300), sourceUrl: String(o.sourceUrl || '').slice(0, 500), attribution: String(o.attribution || '').slice(0, 300), allowedUse: String(o.allowedUse || '').slice(0, 300),
     createdAt: new Date().toISOString(), builtin: !!o.builtin, preview: {},
     ...(kind === 'video' ? { owner: cleanPerson(o.owner) } : {}),
+    // where it came from: set by the pack importer (see packs.js)
+    ...(o.pack ? { pack: String(o.pack).slice(0, 64), packName: String(o.packName || o.pack).slice(0, 120) } : {}),
+    ...(o.licenseId ? { licenseId: String(o.licenseId).slice(0, 40) } : {}),
+    ...(o.attributionRequired !== undefined ? { attributionRequired: !!o.attributionRequired } : {}),
   };
-  if (!o.builtin && (kind === 'music' || kind === 'sfx' || kind === 'font' || kind === 'image') && !meta.license) {
+  if (!o.builtin && (kind === 'music' || kind === 'sfx' || kind === 'font' || kind === 'image' || kind === 'motion') && !meta.license) {
     throw new ApiError(400, 'LICENSE_REQUIRED', 'Enter the licence (and source URL if any) for this asset so its allowed use is recorded', { field: 'license' });
   }
   meta.sha256 = await sha256File(tmpFile);
 
   if (o.dedupe) {
     // a source video is only reused for its own owner (or when nobody owns it), never handed to someone else
-    for (const a of await listAssets({ kind, forPerson: cleanPerson(o.owner) })) if (a.sha256 === meta.sha256 && !a.builtin) { await fs.rm(tmpFile, { force: true }); return { meta: a, reused: true }; }
+    if (kind === 'video') {
+      for (const a of await listAssets({ kind, forPerson: cleanPerson(o.owner) })) if (a.sha256 === meta.sha256 && !a.builtin) { await fs.rm(tmpFile, { force: true }); return { meta: a, reused: true }; }
+    } else {
+      const same = (await loadIndex()).byHash.get(`${kind}:${meta.sha256}`);
+      if (same) { await fs.rm(tmpFile, { force: true }); return { meta: same, reused: true }; }
+    }
   }
 
   if (kind === 'image' && ext === '.svg') {
@@ -167,6 +246,15 @@ export async function createAsset(tmpFile, o) {
     if (kind === 'music' || kind === 'sfx') {
       const pm = assertUsableAudio(await probeMedia(tmpFile));
       meta.preview = { duration: pm.audioDuration, codec: pm.audioCodec };
+      if (o.normalize) {
+        // pack audio is levelled once, here: the measurement is kept, and the gain is applied when the audio is mixed (the file itself never changes)
+        const lm = await measureLoudness(tmpFile).catch(() => null);
+        if (lm) { meta.loudness = lm; meta.gainDb = computeGainDb(kind, lm); }
+      }
+    } else if (kind === 'motion') {
+      const v = validateMotion(await fs.readFile(tmpFile, 'utf8'));
+      if (v.error) throw new ApiError(400, 'INVALID_MOTION', `This motion preset was rejected: ${v.error}`, { field: 'file' });
+      meta.preview = { motion: v.preset };
     } else if (kind === 'video') {
       const pm = assertUsableVideo(await probeMedia(tmpFile));
       meta.preview = { duration: pm.duration, width: pm.width, height: pm.height, rotation: pm.rotation, sar: pm.sar, fps: pm.fps, hasAudio: pm.hasAudio, videoCodec: pm.videoCodec, audioCodec: pm.audioCodec };
@@ -178,18 +266,28 @@ export async function createAsset(tmpFile, o) {
     throw e;
   }
 
-  const dir = assetDir(meta.id);
-  if (await exists(dir)) throw new ApiError(409, 'ASSET_EXISTS', `Asset "${meta.id}" already exists and assets are immutable`);
-  await fs.mkdir(dir, { recursive: true });
-  await moveFileAtomic(tmpFile, path.join(dir, meta.file));
-  if (kind === 'video') {
-    const ok = await makeProxy(path.join(dir, meta.file), meta._probe, path.join(dir, 'proxy.mp4')).catch(() => false);
-    meta.preview.proxy = ok ? 'proxy.mp4' : null;
-    delete meta._probe;
-  }
-  if (o.licenseText) await fs.writeFile(path.join(dir, 'LICENSE.txt'), String(o.licenseText).slice(0, 50000));
-  await writeJsonAtomic(path.join(dir, 'meta.json'), meta);
-  return { meta, reused: false };
+  const commit = async () => {
+    const dir = assetDir(meta.id);
+    if (await exists(dir)) throw new ApiError(409, 'ASSET_EXISTS', `Asset "${meta.id}" already exists and assets are immutable`);
+    await fs.mkdir(dir, { recursive: true });
+    await moveFileAtomic(tmpFile, path.join(dir, meta.file));
+    if (kind === 'video') {
+      const ok = await makeProxy(path.join(dir, meta.file), meta._probe, path.join(dir, 'proxy.mp4')).catch(() => false);
+      meta.preview.proxy = ok ? 'proxy.mp4' : null;
+      delete meta._probe;
+    }
+    if (o.licenseText) await fs.writeFile(path.join(dir, 'LICENSE.txt'), String(o.licenseText).slice(0, 50000));
+    await writeJsonAtomic(path.join(dir, 'meta.json'), meta);
+    remember(meta);
+    return { meta, reused: false };
+  };
+  if (kind === 'video') return commit();
+  // Checked again under a lock: a pack import stores several files at once, and two with the same bytes both passed the first check while the other was still being probed.
+  return withLock('asset-commit', async () => {
+    const same = o.dedupe && (await loadIndex()).byHash.get(`${kind}:${meta.sha256}`);
+    if (same) { await fs.rm(tmpFile, { force: true }); return { meta: same, reused: true }; }
+    return commit();
+  });
 }
 
 // ---------------------------------------------------------------- built-in library

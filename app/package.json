@@ -14,6 +14,7 @@
     "smoke": "node scripts/smoke.mjs",
     "spike": "node scripts/spike.mjs",
     "seed-fonts": "node scripts/seed-fonts.mjs",
+    "library": "node scripts/library-import.mjs",
     "test": "node --test --test-timeout=120000 \"test/*.test.js\"",
     "acceptance": "node scripts/acceptance/run.mjs",
     "acceptance:ui": "node scripts/acceptance/ui-smoke.mjs",

@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "id": "custom-illustrations",
+  "name": "Illustration collection (your own ZIP or folder)",
+  "group": "illustrations",
+  "kind": "image",
+  "description": "Bulk-import a downloaded SVG or PNG illustration collection (for example an open-source set). You choose its licence from the approved list; unsafe SVGs (scripts, external links) are rejected one by one.",
+  "source": {
+    "type": "manual-zip",
+    "instructions": "Download the collection and choose its ZIP file (or a folder on the server)."
+  },
+  "license": {
+    "id": "ask",
+    "ask": true
+  },
+  "idPrefix": "illus",
+  "tags": [
+    "illustration"
+  ],
+  "select": {
+    "include": [
+      "**/*.svg",
+      "**/*.png"
+    ],
+    "maxFiles": 2000
+  }
+}

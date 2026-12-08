@@ -11,6 +11,7 @@ import * as agents from './agents.js';
 import { canSee } from './people.js';
 import { verifyOutput } from './ffmpeg.js';
 import { runtime } from './runtime.js';
+import { startSampler, buildReport, summaryLine, recordReport } from './metrics.js';
 import { assemble, assetHashes } from './compose.js';
 import { renderVideo, renderStills, registerPreviewSession, usedFontIds } from './renderer.js';
 import { getTemplate, getVersion } from './templates.js';
@@ -149,7 +150,8 @@ const running = new Map(); // id -> AbortController
 // Who may render right now: this server ('server'), nobody here ('agent'), or this server only while no agent is online ('auto').
 // Who a waiting video belongs to (by job id). Only that person's computers may claim it.
 const ownerOfJob = new Map();
-const queue = (id, owner, front = false) => { ownerOfJob.set(id, owner || ''); if (front) waiting.unshift(id); else waiting.push(id); };
+const queuedAt = new Map(); // job id -> when it entered the queue (for the queue wait in the render report)
+const queue = (id, owner, front = false) => { ownerOfJob.set(id, owner || ''); queuedAt.set(id, Date.now()); if (front) waiting.unshift(id); else waiting.push(id); };
 // May THIS server render a video of this person? In 'server' mode always; in 'auto' mode only while that person has no
 // computer online (their computer renders it when it is on, the server when it is off); in 'agent' mode never.
 // auto: the server renders only while the owner has no computer that is online AND asking for work (one that is online but holding off, for example on battery or short of memory, does not block their video)
@@ -230,12 +232,51 @@ function outputNameFor(job) {
   return job.batchId ? `${job.batchId.slice(0, 8)}-r${job.row}-${base}.mp4` : `${base}.mp4`;
 }
 
+/** The render report for a video a helper rendered: what the helper sent (all optional, so older helpers work) plus its last heartbeat. */
+function helperRenderReport({ id, job, agent, meta, totalFrames, info, queuedMs }) {
+  const num = (v) => (Number.isFinite(Number(v)) && v !== null && v !== '' ? Number(v) : null);
+  const nums = (o, keys) => Object.fromEntries(keys.map((k) => [k, num(o?.[k])]));
+  const t = meta.timings?.seconds ? {
+    seconds: nums(meta.timings.seconds, ['decode', 'browserAndAssets', 'draw', 'encodeFinish', 'verify']),
+    msPerFrame: nums(meta.timings.msPerFrame, ['runTemplate', 'waitForPaint', 'applySourceFrame', 'pageCall', 'screenshot', 'feedEncoder']),
+    screenshotBytesPerFrame: num(meta.timings.screenshotBytesPerFrame), spoolMB: num(meta.timings.spoolMB),
+  } : undefined;
+  const hb = agents.infoOf(agent.id) || {};
+  return buildReport({
+    id, job, status: 'completed', where: `helper: ${agent.name}`, queuedMs, wallMs: Number(meta.renderMs) || 0,
+    result: {
+      totalFrames, duration: Number(meta.duration) || totalFrames / 30, info, warnings: [], timings: t,
+      engine: meta.engine === 'hybrid' ? 'hybrid' : meta.engine ? 'universal' : null, pages: num(meta.pages), encoder: meta.encoder ? String(meta.encoder).slice(0, 40) : null,
+      hybrid: meta.hybrid?.coverage != null ? { coverage: num(meta.hybrid.coverage) ?? 0, worstSimilarity: num(meta.hybrid.worstSimilarity) } : null,
+    },
+    machine: { host: agent.name, os: hb.os ?? null, node: hb.node ?? null, cpuModel: null, cpuMhz: null, hostThreads: num(hb.cpus), threads: num(hb.cpus) ?? 1, ramMb: (num(hb.memGb) ?? 0) * 1024, gpu: hb.gpu ?? null, container: false, speedScore: null },
+  });
+}
+
+/** Reads the few report facts the renderer only states in its log (why the fast renderer was skipped, what Rendi did). */
+function scrapeNotes(n, msg) {
+  let m;
+  if ((m = /^Fast renderer not used: (.+)$/.exec(msg))) n.hybridReason = m[1];
+  else if ((m = /^The fast renderer could not be used ((.+?)); rendering/.exec(msg))) n.hybridReason = `error: ${m[1]}`;
+  else if (/^The fast render did not match the browser/.test(msg)) n.hybridReason = 'quality check failed';
+  else if ((m = /^Encoded on Rendi (cloud): FFmpeg ran ([d.]+) s on (d+) vCPU; upload ([d.]+) s (([d.]+) MB), download ([d.]+) s/.exec(msg))) n.rendi = { runSeconds: +m[1], vcpu: +m[2], uploadMs: +m[3] * 1000, uploadedBytes: +m[4] * 1048576, downloadMs: +m[5] * 1000 };
+  else if (/^Rendi could not encode this video/.test(msg)) n.rendi = { fellBack: true };
+}
+
 async function runJob(id, signal, perf = {}) {
   let job = await readJson(jobFile(id), null);
   if (!job || job.state === 'cancelled') return;
   const state = live.get(id) || { progress: null, logs: [] };
   live.set(id, state);
-  const log = (level, msg) => { state.logs.push({ t: now(), level, msg: String(msg).slice(0, 500) }); if (state.logs.length > MAX_LOGS) state.logs.shift(); };
+  const noted = { hybridReason: null, rendi: null }; // facts for the render report, read from the renderer's own log lines
+  const log = (level, msg) => { state.logs.push({ t: now(), level, msg: String(msg).slice(0, 500) }); if (state.logs.length > MAX_LOGS) state.logs.shift(); scrapeNotes(noted, String(msg)); };
+  const queuedMs = Date.now() - (queuedAt.get(id) ?? Date.now());
+  queuedAt.delete(id);
+  const runningAtStart = Math.max(0, running.size - 1);
+  const backlog = running.size + waiting.length;
+  const sampler = startSampler({ progress: () => state.progress });
+  let resources = null;
+  const stopSampler = () => { resources ||= sampler.stop(); return resources; };
   state.progress = { phase: 'decode', frame: 0, total: 0 };
   const flush = () => patchJob(id, (j) => { j.progress = state.progress; j.logs = state.logs.slice(-MAX_LOGS); }).catch(() => {});
   await patchJob(id, (j) => { j.state = 'rendering'; j.startedAt = now(); });
@@ -258,21 +299,26 @@ async function runJob(id, signal, perf = {}) {
     if ((await readJson(jobFile(id), null))?.state === 'cancelled') { clearInterval(timer); await fs.rm(outFile, { force: true }).catch(() => {}); return; }
     log('info', `Done in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
     clearInterval(timer);
+    const report = buildReport({ id, job, status: 'completed', result, resources: stopSampler(), queuedMs, wallMs: Date.now() - t0, perf, backlog, runningAtStart, sourceMeta: asm.source?.meta, ...noted });
+    log('info', summaryLine(report));
+    recordReport(report);
     state.progress = { phase: 'done', frame: result.totalFrames, total: result.totalFrames };
     await patchJob(id, (j) => {
       j.state = 'completed'; j.finishedAt = now(); j.progress = state.progress; j.logs = state.logs.slice(-MAX_LOGS);
-      j.output = { quality, filename, kind: quality === 'preview' ? 'job' : 'outputs', info: result.info, layoutWarnings: result.layoutWarnings.map((w) => w.message), duration: result.duration, frames: result.totalFrames, renderMs: result.ms };
+      j.output = { quality, filename, kind: quality === 'preview' ? 'job' : 'outputs', info: result.info, layoutWarnings: result.layoutWarnings.map((w) => w.message), duration: result.duration, frames: result.totalFrames, renderMs: result.ms, report };
     });
   } catch (e) {
     clearInterval(timer);
     const cancelled = e instanceof CancelledError || signal.aborted;
     log(cancelled ? 'info' : 'error', cancelled ? 'Cancelled' : `${e.code || 'ERROR'}: ${e.message}`);
+    recordReport(buildReport({ id, job, status: cancelled ? 'cancelled' : 'failed', error: cancelled ? null : e, resources: stopSampler(), queuedMs, wallMs: Date.now() - t0, perf, backlog, runningAtStart, ...noted }));
     await patchJob(id, (j) => {
       j.state = cancelled ? 'cancelled' : 'failed'; j.finishedAt = now(); j.progress = state.progress; j.logs = state.logs.slice(-MAX_LOGS);
       j.error = cancelled ? null : { code: e.code || 'RENDER_FAILED', message: e.message };
     });
   } finally {
     clearInterval(timer);
+    stopSampler();
     live.delete(id);
     await fs.rm(workDir, { recursive: true, force: true, maxRetries: 12, retryDelay: 250 }).catch(() => {});
   }
@@ -332,7 +378,7 @@ export const queueStats = (forPerson) => {
 };
 
 // ---------------------------------------------------------------- render agents (other computers)
-const specAsset = (a) => ({ id: a.id, kind: a.kind, name: a.name, family: a.family, weight: a.weight, style: a.style, mime: a.mime, ext: a.ext, sha256: a.sha256, size: a.size });
+const specAsset = (a) => ({ id: a.id, kind: a.kind, name: a.name, family: a.family, weight: a.weight, style: a.style, mime: a.mime, ext: a.ext, sha256: a.sha256, size: a.size, gainDb: a.gainDb });
 const logTo = (st, level, msg) => { st.logs.push({ t: now(), level, msg: String(msg).slice(0, 500) }); if (st.logs.length > MAX_LOGS) st.logs.shift(); };
 
 /** An agent asks for work. Returns a self-contained render spec (no file paths), or null when there is nothing to do. */
@@ -360,7 +406,7 @@ export async function claimJob(agent) {
     logTo(st, 'info', `Claimed by ${agent.name}`);
     remote.set(id, { agent, until: Date.now() + RENDER.leaseSeconds * 1000, quality: job.request.quality });
     await patchJob(id, (j) => { j.state = 'rendering'; j.startedAt = now(); j.agent = { id: agent.id, name: agent.name }; });
-    const ids = new Set([...usedFontIds(asm.assets, asm.template, asm.config), ...(asm.config.requiredAssets || []), ...(asm.config.optionalAssets || [])]);
+    const ids = new Set([...usedFontIds(asm.assets, asm.template, asm.config, asm.params), ...(asm.config.requiredAssets || []), ...(asm.config.optionalAssets || [])]);
     for (const v of Object.values(asm.params)) if (typeof v === 'string' && asm.assets[v]) ids.add(v);
     const assets = {};
     for (const aid of ids) if (asm.assets[aid]) assets[aid] = specAsset(asm.assets[aid]);
@@ -395,6 +441,7 @@ export async function agentProgress(agent, id, body = {}) {
 
 async function finishRemote(id, mutate) {
   remote.delete(id);
+  queuedAt.delete(id);
   const st = live.get(id);
   live.delete(id);
   await patchJob(id, (j) => { j.finishedAt = now(); if (st) { j.progress = st.progress; j.logs = st.logs.slice(-MAX_LOGS); } mutate(j, st); });
@@ -415,12 +462,14 @@ export async function agentComplete(agent, id, tmpFile, meta) {
   const filename = outputNameFor(job);
   const preview = r.quality === 'preview';
   await moveFileAtomic(tmpFile, preview ? path.join(jdir(id), 'preview.mp4') : path.join(DIRS.outputs, filename));
+  const helperReport = helperRenderReport({ id, job, agent, meta, totalFrames, info: verify.info, queuedMs: Date.now() - (queuedAt.get(id) ?? Date.now()) });
+  recordReport(helperReport);
   await finishRemote(id, (j, st) => {
     if (st) logTo(st, 'info', `Rendered on ${agent.name} in ${((Number(meta.renderMs) || 0) / 1000).toFixed(1)}s`);
     if (st) j.logs = st.logs.slice(-MAX_LOGS);
     j.state = 'completed';
     j.progress = { phase: 'done', frame: totalFrames, total: totalFrames };
-    j.output = { quality: r.quality, filename, kind: preview ? 'job' : 'outputs', info: verify.info, layoutWarnings: (meta.layoutWarnings || []).map(String).slice(0, 20), duration: Number(meta.duration) || totalFrames / 30, frames: totalFrames, renderMs: Number(meta.renderMs) || 0, agent: agent.name };
+    j.output = { quality: r.quality, filename, kind: preview ? 'job' : 'outputs', info: verify.info, layoutWarnings: (meta.layoutWarnings || []).map(String).slice(0, 20), duration: Number(meta.duration) || totalFrames / 30, frames: totalFrames, renderMs: Number(meta.renderMs) || 0, agent: agent.name, report: helperReport };
   });
   return getJob(id);
 }

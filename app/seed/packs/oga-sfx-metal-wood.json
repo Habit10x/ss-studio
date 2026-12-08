@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "id": "oga-sfx-metal-wood",
+  "name": "100 CC0 metal and wood SFX",
+  "group": "sfx",
+  "kind": "sfx",
+  "description": "Hits, scrapes and clatters of metal and wood (CC0).",
+  "pageUrl": "https://opengameart.org/content/100-cc0-metal-and-wood-sfx",
+  "source": {
+    "type": "url-zip",
+    "url": "https://opengameart.org/sites/default/files/100-CC0-wood-metal-SFX.zip"
+  },
+  "license": {
+    "id": "CC0-1.0",
+    "attribution": "OpenGameArt.org contributors (CC0)"
+  },
+  "licenseCheck": {
+    "url": "https://opengameart.org/content/100-cc0-metal-and-wood-sfx",
+    "pattern": "field-name-field-art-licenses[\\s\\S]{0,400}CC0"
+  },
+  "idPrefix": "sfx-ogametal",
+  "tags": [
+    "cc0",
+    "opengameart",
+    "impact"
+  ]
+}

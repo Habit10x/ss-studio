@@ -7,6 +7,7 @@ import { DIRS, BIN } from './config.js';
 import { ApiError } from './errors.js';
 import { requireAsset, assetFile, resolveAssets, fontAssetsForRender, fontFamilies, getAsset } from './library.js';
 import { prepareRender } from './validation.js';
+import { usedFontAssets, fontUseMatcher } from './font-use.js';
 import { overridableSpecs } from '../shared/params.js';
 
 /** Render-ready source object from a video asset. */
@@ -41,11 +42,13 @@ export async function assemble(o) {
   const prep = await prepareRender({ template: o.template, inputs, layers: o.layers || [], sourceMeta: source.meta, knownFonts });
   const extra = [];
   const errors = [...prep.errors];
-  let assets = await fontAssetsForRender();
+  let assets = await fontAssetsForRender(fontUseMatcher(o.template, prep.config, prep.params)); // only the families this render uses, not the whole library
   if (prep.config) {
     const specs = overridableSpecs(prep.config);
     for (const [k, v] of Object.entries(prep.params || {})) {
-      if (specs[k]?.type === 'asset' && typeof v === 'string') {
+      if (specs[k]?.type === 'font' && typeof v === 'string') {
+        if (!knownFonts.some((f) => f.toLowerCase() === v.toLowerCase())) errors.push({ code: 'MISSING_FONT', field: `params.${k}`, message: `${specs[k].label || k}: the font "${v}" is not in the shared library. Ask an administrator to import it (Shared library → Fonts).` });
+      } else if (specs[k]?.type === 'asset' && typeof v === 'string') {
         const a = await getAsset(v);
         if (!a) errors.push({ code: 'MISSING_ASSET', field: `params.${k}`, message: `${specs[k].label || k}: the asset "${v}" does not exist in the library` });
         else if (specs[k].assetKind && !(specs[k].assetKind === 'music' ? ['music', 'sfx'] : [specs[k].assetKind]).includes(a.kind)) errors.push({ code: 'WRONG_ASSET_KIND', field: `params.${k}`, message: `${specs[k].label || k}: "${v}" is a ${a.kind}, expected ${specs[k].assetKind}` });
@@ -65,8 +68,7 @@ export function assetHashes(assembled) {
   const cfg = assembled.config;
   const ids = new Set([...(cfg?.requiredAssets || []), ...(cfg?.optionalAssets || [])]);
   for (const v of Object.values(assembled.params || {})) if (typeof v === 'string' && assembled.assets[v]) ids.add(v);
-  const css = `${assembled.template.css}${assembled.template.html}${assembled.template.js}`.toLowerCase();
-  for (const a of Object.values(assembled.assets)) if (a.kind === 'font' && a.family && css.includes(a.family.toLowerCase())) ids.add(a.id);
+  for (const a of usedFontAssets(assembled.assets, assembled.template, cfg || {}, assembled.params)) ids.add(a.id);
   for (const id of ids) if (assembled.assets[id]) out[id] = assembled.assets[id].sha256;
   return out;
 }

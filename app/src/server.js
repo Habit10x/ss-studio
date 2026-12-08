@@ -19,13 +19,15 @@ import { runtime } from './runtime.js';
 import { closeBrowser } from './renderer.js';
 import { killAllChildren } from './ffmpeg.js';
 import { safeDownload, extensionFor } from './netsafe.js';
-import { createAsset, getAsset, listAssets, requireAsset, assetFile, seedLibrary } from './library.js';
+import { createAsset, getAsset, listAssets, searchAssets, requireAsset, assetFile, seedLibrary, libraryCounts, fontCatalogue } from './library.js';
+import * as packs from './packs.js';
 import * as templates from './templates.js';
 import * as jobs from './jobs.js';
 import * as batch from './batch.js';
 import { writeZip, planZipParts } from './zip.js';
 import { engineInfo } from './compose.js';
 import { serveLink, markHosting } from './rendi-files.js';
+import { readReports, toCsv, scheduleSpeedScore, machineInfo } from './metrics.js';
 
 const ok = (res, data, status = 200) => res.status(status).json({ ok: true, data });
 const dataFrom = (req) => (req.body && typeof req.body === 'object' ? req.body : {});
@@ -121,8 +123,8 @@ export function createApp() {
     if (auth.accountsEnabled()) { user = await users.verifyLogin(b.username, b.password); good = !!user; } else good = auth.passwordMatches(b.password);
     if (!good) {
       auth.recordFailure(req.ip);
-      await new Promise((r) => setTimeout(r, 500)); // slows guessing even before the limit is reached
       if (who) auth.recordFailure(who);
+      await new Promise((r) => setTimeout(r, 500)); // slows guessing even before the limit is reached
       throw new ApiError(401, auth.accountsEnabled() ? 'BAD_LOGIN' : 'BAD_PASSWORD', auth.accountsEnabled() ? 'That username or password is not correct' : 'That password is not correct');
     }
     auth.clearFailures(req.ip);
@@ -139,7 +141,6 @@ export function createApp() {
     return res.redirect(302, '/login');
   });
 
-  // Until startup work is finished the API would show empty lists and fail renders: say so instead.
   // someone who has only their first password (chosen by an administrator) must choose their own before anything else works
   app.use((req, res, next) => {
     const u = auth.userOf(req);
@@ -181,10 +182,19 @@ export function createApp() {
     ok(res, updated);
   });
 
+  // Until startup work is finished the API would show empty lists and fail renders: say so instead.
   app.use('/api', (req, res, next) => {
     if (runtime.ready || req.path.startsWith('/auth/')) return next();
     res.set('Retry-After', '5');
     return res.status(503).json({ ok: false, error: { code: 'STARTING', message: 'The Studio is still starting up (the first start publishes the starter templates). Try again in a few seconds.' } });
+  });
+
+  // ---- render metrics: one report per video (see metrics.js). JSON by default, ?format=csv for a spreadsheet.
+  app.get('/api/metrics', async (req, res) => {
+    const limit = Math.max(1, Math.min(1000, Math.floor(Number(req.query.limit)) || 200));
+    const reports = await readReports({ person: personOf(req), limit });
+    if (req.query.format === 'csv') { res.set({ 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="render-metrics.csv"', 'Cache-Control': 'no-store' }); return res.send(toCsv(reports)); }
+    ok(res, { machine: machineInfo(), count: reports.length, reports });
   });
 
   // ---- meta
@@ -206,11 +216,81 @@ export function createApp() {
     ok(res, { cleaned: removed, skippedActive: active.size });
   });
 
+  // The library is searched a page at a time (/api/library/assets): it can hold thousands of fonts, icons and sounds.
+  // Importing is for administrators; when employee accounts are off, everyone who can open the Studio is one.
+  const libraryAdmin = (req) => { if (auth.accountsEnabled()) requireAdmin(req); };
+  const canManageLibrary = (req) => !auth.accountsEnabled() || auth.userOf(req)?.role === 'admin';
   app.get('/api/library', async (req, res) => {
     const read = (f) => readJson(path.join(DIRS.seed, f), {});
-    const [manifest, recipes, assets] = await Promise.all([read('library_manifest.json'), read('recipes.json'), listAssets({ forPerson: personOf(req) })]);
-    ok(res, { catalogues: manifest.catalogues || [], note: manifest.note, recipes, assets: assets.filter((a) => a.kind !== 'video' || !a.tags?.includes('batch')) });
+    const [manifest, recipes, counts] = await Promise.all([read('library_manifest.json'), read('recipes.json'), libraryCounts()]);
+    ok(res, { catalogues: manifest.catalogues || [], note: manifest.note, recipes, counts, canManage: canManageLibrary(req) });
   });
+  app.get('/api/library/assets', async (req, res) => {
+    const kind = String(req.query.kind || '');
+    ok(res, await searchAssets({ kind: kind && kind !== 'any' ? kind : undefined, q: req.query.q ? String(req.query.q) : undefined, pack: req.query.pack ? String(req.query.pack) : undefined, forPerson: personOf(req), limit: req.query.limit, offset: req.query.offset }));
+  });
+  app.get('/api/library/families', async (req, res) => ok(res, await fontCatalogue()));
+  app.get('/api/library/packs', async (req, res) => ok(res, { canManage: canManageLibrary(req), packs: await packs.listPacks() }));
+  app.get('/api/library/runs/:id', (req, res) => {
+    const r = packs.getRun(String(req.params.id));
+    if (!r) throw new ApiError(404, 'RUN_NOT_FOUND', 'That import is no longer known (the server may have restarted). Open the pack list to see what was imported.');
+    ok(res, { ...r, report: r.report && { ...r.report, rejected: r.report.rejected.slice(0, 50) } });
+  });
+  app.post('/api/library/packs/:id/import', async (req, res) => {
+    libraryAdmin(req);
+    const b = dataFrom(req);
+    const def = await packs.getPackDef(String(req.params.id));
+    ok(res, packs.startRun(def.name, (onProgress) => packs.importPack(def, { acknowledge: b.acknowledge === true, licenseId: b.licenseId, attribution: b.attribution, onProgress })), 202);
+  });
+  // a pack the administrator downloaded by hand (Kenney, Wyzowl, a collection of their own): the ZIP is uploaded and then imported
+  app.post('/api/library/packs/:id/upload', async (req, res) => {
+    libraryAdmin(req);
+    const def = await packs.getPackDef(String(req.params.id));
+    const { fields, file } = await readMultipart(req, { maxFileBytes: 600 * 1024 ** 2 });
+    if (!file) throw new ApiError(400, 'NO_FILE', 'Choose the ZIP file', { field: 'file' });
+    const run = packs.startRun(def.name, async (onProgress) => {
+      try { return await packs.importPack(def, { from: file.path, acknowledge: fields.acknowledge === 'true', licenseId: fields.licenseId, attribution: fields.attribution, onProgress }); } finally { await rmQuiet(file.path); }
+    });
+    ok(res, run, 202);
+  });
+  app.get('/api/library/catalog/fonts', async (req, res) => ok(res, await packs.searchFontCatalog({ q: req.query.q, category: req.query.category, limit: req.query.limit, offset: req.query.offset })));
+  app.post('/api/library/catalog/fonts/import', async (req, res) => {
+    libraryAdmin(req);
+    const ids = Array.isArray(dataFrom(req).families) ? dataFrom(req).families.map(String).slice(0, 40) : [];
+    if (!ids.length) throw new ApiError(400, 'NOTHING_CHOSEN', 'Choose at least one font', { field: 'families' });
+    ok(res, packs.startRun('Fonts', (onProgress) => packs.importFontFamilies(ids, { onProgress })), 202);
+  });
+  app.get('/api/library/catalog/icons', async (req, res) => ok(res, await packs.searchIconCatalog({ q: req.query.q, limit: req.query.limit, offset: req.query.offset })));
+  app.post('/api/library/catalog/icons/import', async (req, res) => {
+    libraryAdmin(req);
+    const names = Array.isArray(dataFrom(req).names) ? dataFrom(req).names.map(String).slice(0, 200) : [];
+    if (!names.length) throw new ApiError(400, 'NOTHING_CHOSEN', 'Choose at least one icon', { field: 'names' });
+    ok(res, packs.startRun('Icons', (onProgress) => packs.importIcons(names, { onProgress })), 202);
+  });
+  app.get('/api/library/catalog/icons/:name/preview.svg', async (req, res) => {
+    const file = await packs.iconPreviewFile(String(req.params.name));
+    res.set({ 'Content-Type': 'image/svg+xml', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox", 'Cache-Control': 'private, max-age=86400', 'X-Content-Type-Options': 'nosniff' });
+    res.sendFile(file);
+  });
+  // thumbnails of Wikimedia Commons search results: the page may only load images from this site, so the server fetches them (Wikimedia hosts only)
+  app.get('/api/library/catalog/commons/thumb', async (req, res) => {
+    let u;
+    try { u = new URL(String(req.query.u || '')); } catch { throw new ApiError(400, 'URL_INVALID', 'Not a valid address'); }
+    if (u.protocol !== 'https:' || !['upload.wikimedia.org', 'thumb.wikimedia.org'].includes(u.hostname)) throw new ApiError(400, 'URL_NOT_ALLOWED', 'Only Wikimedia pictures can be shown here');
+    await fs.mkdir(path.join(DIRS.data, 'tmp'), { recursive: true });
+    const tmp = path.join(DIRS.data, 'tmp', `${uuid()}.img`);
+    try { await safeDownload(u.href, tmp, { maxBytes: 3 * 1024 ** 2 }); } catch (e) { await rmQuiet(tmp); throw e; }
+    const ext = path.extname(u.pathname).toLowerCase();
+    res.set({ 'Content-Type': ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg', 'Cache-Control': 'private, max-age=86400', 'X-Content-Type-Options': 'nosniff' });
+    res.sendFile(tmp, () => rmQuiet(tmp));
+  });
+  app.get('/api/library/catalog/commons', async (req, res) => ok(res, await packs.searchCommons({ q: req.query.q, type: req.query.type === 'drawing' ? 'drawing' : 'photo', offset: req.query.offset })));
+  app.post('/api/library/catalog/commons/import', async (req, res) => {
+    libraryAdmin(req);
+    const titles = Array.isArray(dataFrom(req).titles) ? dataFrom(req).titles.map(String) : [];
+    ok(res, packs.startRun('Wikimedia Commons', () => packs.importCommons(titles)), 202);
+  });
+  app.post('/api/library/credits', async (req, res) => ok(res, { lines: await packs.creditsFor((Array.isArray(dataFrom(req).assetIds) ? dataFrom(req).assetIds : []).map(String).slice(0, 200)) }));
 
   // the name comes in a header; the video player and Download link are plain browser requests that cannot send one, so for GET
   // they pass it as ?person= (the name is a team label, not a secret)
@@ -505,6 +585,7 @@ export async function start() {
   const recovered = await jobs.recoverJobs();
   runtime.ready = true;
   if (process.env.AGENT_UPDATE !== 'off') agentTarball().catch(() => {}); // build the helper bundle now so no heartbeat has to wait for it
+  scheduleSpeedScore(() => jobs.queueStats().running > 0); // one short encode benchmark per machine, run while idle
   const stop = async () => {
     server.closeAllConnections?.();
     await new Promise((r) => server.close(r));

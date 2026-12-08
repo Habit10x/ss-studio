@@ -32,7 +32,7 @@ export function getSourceSegments(ctx)  // freeze / slow / rewind the original c
 export function getCheckpoints(ctx)     // [{ name, t }] moments the engine samples for layout checks
 ```
 
-`ctx` = `{ stage, frame, inputs: {number, hookHtml, challengeHtml}, params, source: {duration, width, height, hasAudio, fps, frameCount}, assets, assetUrl(id), setRichText(el, html) }`
+`ctx` = `{ stage, frame, inputs: {number, hookHtml, challengeHtml}, params, source: {duration, width, height, hasAudio, fps, frameCount}, assets, assetUrl(id), setRichText(el, html), motion(id), animate(el, id, { duration?, easing? }) }`
 
 * `renderAt` must be a **pure function of `t` and `ctx`**: it must give the same picture whatever order frames are requested in (scrubbing 5.3 → 0 → 5.3 gives identical pixels).
 * Create animations **paused, once, in `setup`**, and seek them in `renderAt`: Web Animations `anim.currentTime = ms`, or an Anime.js timeline created with `autoplay: false` and seeked with `tl.seek(ms)`. **Anime.js seeks in milliseconds, `t` is in seconds.**
@@ -41,6 +41,8 @@ export function getCheckpoints(ctx)     // [{ name, t }] moments the engine samp
 * Do not reset or seek the video at the reveal: the engine decides which source frame is shown.
 * Text goes in with `textContent`. Hook / challenge HTML goes in only through `ctx.setRichText(el, html)`, which keeps `span b strong em br` and safe colour / font styles and removes everything else.
 * Images and icons: `ctx.assetUrl('asset-id')`, and list the id in `config.requiredAssets` (render is blocked if it is missing) or `optionalAssets`.
+* Preset animations from the library (kind `motion`, for example the Animate.css pack): `const anim = ctx.animate(el, ctx.params.hookMotion)` in `setup` returns a **paused** Web Animation at time 0; in `renderAt` move it with `anim.currentTime = Math.max(0, (t - startAt) * 1000)`. `duration` (ms) and `easing` can be overridden. `ctx.motion(id)` returns the raw `{ keyframes, options, transformOrigin? }`. The id must come from an asset parameter (`assetKind: "motion"`) or `config.requiredAssets`; an unknown id throws.
+* Fonts: use the family name in CSS (`font-family: 'Anton', sans-serif`) or take it from a `font` parameter: `font-family: var(--p-headlineFont), sans-serif`. Only the families a template actually uses are loaded and sent to a helper (a whole word match in the HTML, CSS, JS, `config.fonts`, or a parameter value).
 * Missing optional audio assets mean silence; missing required ones block the render.
 
 ## 4. `config.json`
@@ -60,7 +62,7 @@ export function getCheckpoints(ctx)     // [{ name, t }] moments the engine samp
 }
 ```
 
-* Types: `number`, `range`, `select`, `checkbox`, `text`, `color` (hex), `asset` (nullable asset id). No font or animation pickers by default; a template may add any typed parameter its code consumes.
+* Types: `number`, `range`, `select`, `checkbox`, `text`, `color` (hex), `asset` (nullable asset id; `assetKind` is `music`, `sfx`, `image`, `font` or `motion`), `font` (a family from the shared library; the render is refused if it has not been imported). A template may add any typed parameter its code consumes.
 * Keys must be unique identifiers; defaults must be valid for their type; `defaults` may only hold numbers, strings, booleans, `null`.
 * Only keys in `editableParameters` can be changed per video (UI, `params.<key>` columns, `overrides_json`). `musicId`, `sfxId`, `originalVolume`, `musicVolume` are reserved engine parameters and always overridable.
 * Common defaults: `revealTime 5`, `transitionDuration .6`, `shrinkPercent 20`, `videoY 140`, `challengeTop 120`, `cornerRadius 40`, `hookPosition top`, `ctaDuration 3`, `originalVolume 1`, `musicVolume .15`.
