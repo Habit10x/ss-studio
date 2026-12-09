@@ -12,4 +12,4 @@ cd "$APP"
 docker compose -f docker-compose.worker.yml up -d --build
 sleep 10
 docker compose -f docker-compose.worker.yml logs --tail 20 worker
-echo "Done. The server should show a green dot in the Studio under Render computers."
+echo "Done. The server should show a green dot in the Studio under Render locally."

@@ -311,7 +311,7 @@ export function createVideoStudio({ library }) {
       job = await post(`/api/jobs/${job.id}/render`);
       V.jobId = job.id; V.job = job;
       renderJobBox(); loadJobs(); startPoll();
-      get('/api/render-status').then((s) => { if (s.mode === 'agent' && !s.agentsOnline) toast('No render computer is connected, so this video waits in the queue until one connects (see Render computers).', 'error'); }).catch(() => {});
+      get('/api/render-status').then((s) => { if (s.mode === 'agent' && !s.agentsOnline) toast('No render computer is connected, so this video waits in the queue until one connects (see Render locally at the top).', 'error'); }).catch(() => {});
     } catch (e) {
       status.textContent = errMsg(e);
       const det = e.details?.map((d) => ({ message: d.message, field: d.field }));
@@ -346,7 +346,7 @@ export function createVideoStudio({ library }) {
     get('/api/render-status').then((st) => {
       if (st.mode === 'server') return;
       const holding = (st.agents || []).filter((a) => a.online && a.holding);
-      if (st.mine === 0) note.textContent = 'Waiting for your computer. Your videos render only on your own computer, and none of yours is online. Turn it on (the helper starts when you log in) or connect one under "Render computers". The video stays queued until then.';
+      if (st.mine === 0) note.textContent = 'Waiting for your computer. Your videos render only on your own computer, and none of yours is online. Turn it on (the helper starts when you log in) or connect one under "Render locally" at the top. The video stays queued until then.';
       else if (holding.length) {
         const a = holding[0];
         note.textContent = `Your computer "${a.name}" is connected but is not taking videos right now${a.holdReason ? `: ${a.holdReason}` : ' (usually it is on battery power, short of free memory or disk space, or still setting itself up)'}. ${st.mode === 'auto' ? 'The server will render this video instead in a moment.' : 'The video stays queued: plug the computer in or close other programs, and it will start by itself.'}`;

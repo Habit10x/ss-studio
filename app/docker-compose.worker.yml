@@ -1,5 +1,5 @@
 # SpeakSharp cloud render worker (any Docker host: Hetzner, Fly, AWS...).  No ports are opened: it only connects out to the Studio.
-#   1. In the Studio: Render computers -> Connect a computer -> name it, Create connection, copy the code.
+#   1. In the Studio: Render locally -> Connect this computer (name it under Advanced if you like), copy the code.
 #   2. cp .env.worker.example .env   (paste the code into AGENT_CODE)
 #   3. docker compose -f docker-compose.worker.yml up -d --build
 # After the first start the code is no longer needed (it is single use); the permanent token lives in the worker-data volume.

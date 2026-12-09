@@ -12,7 +12,7 @@ export function encodeCode({ url, secret, name, id }) {
 
 /** Returns { url, secret, name, id } or throws an Error with a message fit to show a person. */
 export function decodeCode(code) {
-  const bad = () => new Error('That is not a valid connection code. Copy it again from the Studio website (Render computers > Connect a computer).');
+  const bad = () => new Error('That is not a valid connection code. Copy it again from the Studio website (Render locally > Connect this computer).');
   const text = String(code || '').trim();
   if (!text.startsWith(CODE_PREFIX) || text.length > 2000) throw bad();
   let j;

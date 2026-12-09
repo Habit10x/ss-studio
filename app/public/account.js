@@ -30,8 +30,8 @@ export function openForcedPassword(user, { logout }) {
   setTimeout(() => cur.focus(), 50);
 }
 
-/** The signed-in person's menu. `logout` ends the session. */
-export function openAccount(user, { logout }) {
+/** The "Change password" dialog: three fields and one button. */
+function openChangePassword(user) {
   const cur = h('input', { type: 'password', autocomplete: 'current-password' });
   const next = h('input', { type: 'password', autocomplete: 'new-password' });
   const again = h('input', { type: 'password', autocomplete: 'new-password' });
@@ -41,13 +41,39 @@ export function openAccount(user, { logout }) {
     if (next.value !== again.value) { msg.textContent = 'The two new passwords are not the same.'; msg.classList.remove('hidden'); return; }
     try { await post('/api/auth/password', { current: cur.value, next: next.value }); toast('Password changed. Your other sessions were signed out.', 'success'); close(); } catch (e) { msg.textContent = errMsg(e); msg.classList.remove('hidden'); }
   };
-  modal(
-    h('div', { class: 'row' }, h('h1', { text: user.displayName }), h('button', { class: 'fixed', text: 'Close', onClick: close })),
-    h('p', { class: 'muted', text: `Signed in as ${user.username} (${user.role === 'admin' ? 'administrator' : 'employee'}). Your videos render only on the computers you connect while signed in as you.` }),
-    h('h3', { text: 'Change your password' }),
+  for (const i of [cur, next, again]) i.addEventListener('keydown', (e) => { if (e.key === 'Enter') change(); });
+  clear(host()).append(h('div', { class: 'modal', onClick: (e) => { if (e.target.classList.contains('modal')) close(); } }, h('div', { style: { maxWidth: '440px' } },
+    h('h2', { text: 'Change password', style: { margin: '0 0 4px' } }),
+    h('p', { class: 'muted', text: `For ${user.username}. Your other sessions will be signed out.`, style: { margin: '0 0 6px' } }),
     field('Current password', cur), field('New password (at least 8 characters)', next), field('New password again', again), msg,
-    h('div', { class: 'toolbar' }, user.role === 'admin' ? h('button', { text: 'Manage the team', onClick: () => openTeam(user) }) : h('span'),
-      h('span', { style: { display: 'flex', gap: '8px' } }, h('button', { text: 'Log out', onClick: logout }), h('button', { class: 'primary', text: 'Change password', onClick: change }))));
+    h('div', { class: 'toolbar', style: { justifyContent: 'flex-end' } }, h('button', { text: 'Cancel', onClick: close }), h('button', { class: 'primary', text: 'Change password', onClick: change })))));
+  setTimeout(() => cur.focus(), 50);
+}
+
+/** The signed-in person's account menu, dropped down from `anchor`. `logout` ends the session. */
+export function openAccount(user, { logout, anchor }) {
+  const existing = document.getElementById('accountMenu');
+  if (existing) { existing.remove(); return; } // clicking the button again closes the menu
+  const initial = (user.displayName || user.username || '?').trim().charAt(0).toUpperCase();
+  const dismiss = () => { menu.remove(); document.removeEventListener('mousedown', outside, true); document.removeEventListener('keydown', esc, true); };
+  const outside = (e) => { if (!menu.contains(e.target) && !anchor?.contains(e.target)) dismiss(); };
+  const esc = (e) => { if (e.key === 'Escape') dismiss(); };
+  const item = (text, onClick, cls = '') => h('button', { class: `menu-item ${cls}`.trim(), role: 'menuitem', text, onClick: () => { dismiss(); onClick(); } });
+  const menu = h('div', { id: 'accountMenu', class: 'account-menu', role: 'menu' },
+    h('div', { class: 'account-head' },
+      h('span', { class: 'avatar', text: initial, 'aria-hidden': 'true' }),
+      h('div', {}, h('b', { text: user.displayName }), h('div', { class: 'muted', text: `@${user.username} · ${user.role === 'admin' ? 'Administrator' : 'Employee'}` }))),
+    h('div', { class: 'menu-sep' }),
+    item('Change password', () => openChangePassword(user)),
+    user.role === 'admin' ? item('Manage the team', () => openTeam(user)) : null,
+    h('div', { class: 'menu-sep' }),
+    item('Log out', logout, 'danger'));
+  document.body.append(menu);
+  const r = anchor.getBoundingClientRect();
+  menu.style.top = `${r.bottom + 6}px`;
+  menu.style.right = `${Math.max(8, document.documentElement.clientWidth - r.right)}px`;
+  document.addEventListener('mousedown', outside, true);
+  document.addEventListener('keydown', esc, true);
 }
 
 /** What to hand a new employee: the address, their username and first password, and the steps. */
@@ -60,7 +86,7 @@ function onboardingCard(me, { username, password, name, reset = false }) {
     ``,
     `1. Open the address on the computer you will render on and log in.`,
     `2. Choose your own password when asked.`,
-    `3. Click "Render computers", then "Connect a computer", and follow the steps for your computer (Windows installer or one line on a Mac).`,
+    `3. Click "Render locally", then "Connect this computer", and follow the steps (Windows installer or one line on a Mac).`,
     `4. When the page says your computer is connected, your videos render on it.`,
   ].join('\n');
   modal(

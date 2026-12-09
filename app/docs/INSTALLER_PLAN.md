@@ -16,9 +16,9 @@ Rendering on your own computer today needs git, `npm ci`, FFmpeg, `npx playwrigh
 
 **B. Use the computer's resources, safely.** Render **several things in parallel** (frames, videos), always in **bounded batches** so the computer never runs out of memory or disk, and use the **GPU where it really helps**. The helper tunes itself to the machine it is on.
 
-## 2. The "Connect a computer" panel (website)
+## 2. The "Render locally" panel (website)
 
-1. **Render computers → Connect a computer**, name it, **Create connection**.
+1. **Render locally → Connect this computer** (named automatically; rename under Advanced).
 2. The site detects the operating system and opens the matching tab. **Windows | Mac | Other** are always visible, because the computer you browse on may not be the one you want to connect.
    * **Windows:** the download starts right after **Create connection** (that click is the permission browsers need). **Download again** is shown if blocked. Three numbered steps and the code with **Copy**.
    * **Mac:** the one-line command with **Copy**, "how to open Terminal" (Cmd+Space, type *Terminal*), what the line does, a link to **read the script first**, and the uninstall line.

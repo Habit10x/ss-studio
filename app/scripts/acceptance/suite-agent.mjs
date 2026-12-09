@@ -141,7 +141,7 @@ export async function agent({ test, notDone }) {
       } finally { await C.stop(); }
     });
 
-    await test('AGENT', 'UI: "Render computers" detects the computer: Windows gets the installer download and a code, Mac gets one line for Terminal; codes can be cancelled', async () => {
+    await test('AGENT', 'UI: "Render locally" detects the computer: Windows gets the installer download and a code, Mac gets one line for Terminal; waiting connections can be cancelled', async () => {
       const browser = await chromium.launch();
       const WIN_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
       const MAC_UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
@@ -157,18 +157,26 @@ export async function agent({ test, notDone }) {
         page.on('console', (m) => { if (m.type() === 'error' && !/401|installer\.invalid|Failed to load resource/.test(m.text())) problems.push(m.text()); });
         await page.goto(S.base);
         await page.waitForSelector('.ws:not(.hidden) #tplList .item', { timeout: 60000 });
-        await page.waitForFunction(() => /of yours online/.test(document.getElementById('rendBtn').textContent), null, { timeout: 30000 });
+        await page.waitForFunction(() => /Render locally · (On|Off)/.test(document.getElementById('rendBtn').textContent), null, { timeout: 30000 });
         await page.locator('#rendBtn').click();
-        await page.waitForSelector('.modal table');
+        await page.waitForSelector('.modal .card');
         return { page, hits, problems };
       };
       try {
         const w = await open(WIN_UA, 'Win32');
-        const row = w.page.locator('.modal tbody tr', { hasText: 'Test PC' });
+        const row = w.page.locator('.modal .card', { hasText: 'Test PC' });
         assert(await row.locator('.dot.on').count() === 1, 'Test PC shows online');
-        assert(/Mode: agent/.test(await w.page.locator('.modal .note').first().innerText()), 'mode explained');
-        await w.page.locator('.modal input').fill('Second PC');
-        await w.page.locator('.modal button', { hasText: 'Create connection' }).click();
+        assert((await w.page.locator('#rcStatus').innerText()).trim().length > 0, 'a status line is shown above the list');
+        assert(!(await w.page.locator('.modal details.adv').evaluate((d) => d.open)), 'technical details are collapsed');
+        await w.page.locator('.modal summary').click();
+        assert(/Mode: agent/.test(await w.page.locator('.modal details.adv').innerText()), 'mode is explained under Advanced');
+        await w.page.locator('.modal summary').click();
+        await w.page.locator('.modal button', { hasText: 'Connect another computer' }).click();
+        await w.page.waitForSelector('#connectBtn');
+        eq(await w.page.locator('#connectBtn').innerText(), 'Connect this Windows PC', 'the button names the detected computer');
+        await w.page.locator('.modal summary').click();
+        await w.page.locator('#nameIn').fill('Second PC');
+        await w.page.locator('#connectBtn').click();
         await w.page.waitForSelector('.modal .tabs');
         assert(/Windows/.test(await w.page.locator('.modal .tabs button.active').innerText()), 'Windows tab is chosen for a Windows computer');
         await until(() => w.hits.length > 0, { timeoutMs: 8000, what: 'the installer download to start by itself' });
@@ -178,7 +186,7 @@ export async function agent({ test, notDone }) {
         eq(d.url, new URL(S.base).origin, 'the code names this Studio');
         eq(d.name, 'Second PC', 'the code names the computer');
         assert(!/ssa_/.test(await w.page.locator('.modal').innerText()) && !code.includes('ssa_'), 'the permanent token is never shown');
-        assert(/Connect this computer/.test(await w.page.locator('.modal').innerText()), 'Windows steps are shown');
+        assert(/SpeakSharp-Render-Setup\.exe/.test(await w.page.locator('.modal').innerText()) && await w.page.locator('.modal .steps li').count() === 3, 'Windows steps are shown as three short steps');
         await w.page.locator('.modal .tabs button', { hasText: 'Mac' }).click();
         await w.page.waitForFunction(() => document.querySelector('.modal textarea')?.value.startsWith('curl'), null, { timeout: 10000 });
         const mac = await w.page.locator('.modal textarea').first().inputValue();
@@ -187,16 +195,21 @@ export async function agent({ test, notDone }) {
         await w.page.waitForFunction(() => /agent\/setup\.mjs --code ssc1\./.test(document.querySelector('.modal textarea')?.value || ''), null, { timeout: 10000 });
         assert((await w.page.locator('.modal textarea').count()) === 2 && /agent\/setup\.mjs --code ssc1\./.test(await w.page.locator('.modal textarea').first().inputValue()), 'Other tab: manual commands');
         await w.page.locator('.modal button', { hasText: 'Done' }).click();
-        await w.page.waitForSelector('.modal tbody tr:has-text("Second PC")');
-        const pend = w.page.locator('.modal tbody tr', { hasText: 'Second PC' });
-        assert(/waiting for setup/.test(await pend.innerText()) && /works once/.test(await pend.innerText()), 'a code nobody used yet is listed as waiting, with its expiry');
+        await w.page.waitForSelector('.modal .card:has-text("Second PC")');
+        const pend = w.page.locator('.modal .card', { hasText: 'Second PC' });
+        assert(/Waiting to connect/.test(await pend.innerText()) && /expires in/.test(await pend.innerText()), 'a connection nobody used yet is listed as waiting, with its expiry');
         await pend.locator('button', { hasText: 'Cancel' }).click();
         await w.page.waitForFunction(() => !document.querySelector('.modal')?.innerText.includes('Second PC'), null, { timeout: 15000 });
         assert(w.problems.length === 0, `console errors: ${w.problems.join(' | ')}`);
 
         const m = await open(MAC_UA, 'MacIntel');
-        await m.page.locator('.modal input').fill('Mac mini');
-        await m.page.locator('.modal button', { hasText: 'Create connection' }).click();
+        eq(await m.page.locator('.modal .card').first().isVisible(), true, 'the list of computers is shown first');
+        await m.page.locator('.modal button', { hasText: 'Connect another computer' }).click();
+        await m.page.waitForSelector('#connectBtn');
+        eq(await m.page.locator('#connectBtn').innerText(), 'Connect this Mac', 'the button names the detected Mac');
+        await m.page.locator('.modal summary').click();
+        await m.page.locator('#nameIn').fill('Mac mini');
+        await m.page.locator('#connectBtn').click();
         await m.page.waitForSelector('.modal .tabs');
         assert(/Mac/.test(await m.page.locator('.modal .tabs button.active').innerText()), 'Mac tab is chosen for a Mac');
         assert((await m.page.locator('.modal textarea').first().inputValue()).includes('| bash -s -- ssc1.'), 'the Terminal line is shown');
@@ -275,7 +288,7 @@ export async function agent({ test, notDone }) {
       return 'verification, ownership, checksums';
     });
   // ---- connection codes, the installed helper's setup, disconnect, version check, Mac install files
-  await test('UI', 'Render computers: a name typed in the box survives the 5-second refresh, Enter creates the connection, and the installer download starts', async () => {
+  await test('UI', 'Render locally: a name typed under Advanced survives the 5-second refresh, Enter connects, the installer download starts, an unnamed computer is named automatically, and the panel shows "Connected" by itself', async () => {
     const browser = await chromium.launch();
     try {
       const ctx = await browser.newContext({ viewport: { width: 1400, height: 1000 }, userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36' });
@@ -286,17 +299,37 @@ export async function agent({ test, notDone }) {
       const page = await ctx.newPage();
       await page.goto(S.base);
       await page.waitForSelector('.ws:not(.hidden) #tplList .item', { timeout: 60000 });
+      const AS_TESTER = { headers: { 'x-studio-person': 'Tester' } };
       await page.locator('#rendBtn').click();
-      await page.waitForSelector('.modal input');
-      await page.locator('.modal input').fill('Typed PC');
+      await page.waitForSelector('.modal .card');
+      await page.locator('.modal button', { hasText: 'Connect another computer' }).click();
+      await page.waitForSelector('#connectBtn');
+      await page.locator('.modal summary').click();
+      await page.locator('#nameIn').fill('Typed PC');
       await sleep(7500);
-      eq(await page.locator('.modal input').inputValue(), 'Typed PC', 'the typed name is still there after the panel refreshed');
-      await page.locator('.modal input').press('Enter');
+      eq(await page.locator('#nameIn').inputValue(), 'Typed PC', 'the typed name is still there after the panel refreshed');
+      await page.locator('#nameIn').press('Enter');
       await page.waitForSelector('.modal .tabs', { timeout: 15000 });
       await until(() => hits.length > 0, { timeoutMs: 8000, what: 'the installer download' });
-      const mine = (await web.get('/api/agents', { headers: { 'x-studio-person': 'Tester' } })).data.find((a) => a.name === 'Typed PC');
-      await web.del(`/api/agents/${mine.id}`, { headers: { 'x-studio-person': 'Tester' } });
-      return 'name kept, Enter works, download started';
+      // the computer redeems the code and reports in: the panel notices by itself and moves to the list
+      const secret = decodeCode(await page.locator('.modal textarea').first().inputValue()).secret;
+      const paired = await (await fetch(`${S.base}/api/agent/pair`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ secret }) })).json();
+      eq((await raw('POST', '/api/agent/heartbeat', paired.data.token, { info: {} })).status, 200, 'the new computer reports in');
+      await page.waitForSelector('#justConnected', { timeout: 15000 });
+      assert(/Typed PC/.test(await page.locator('#justConnected').innerText()), 'the panel says which computer connected');
+      assert(await page.locator('.modal .card', { hasText: 'Typed PC' }).locator('.dot.on').count() === 1, 'and lists it as online');
+      assert(/online and renders your videos/.test(await page.locator('#rcStatus').innerText()), 'the status line says your computer is online');
+      await page.waitForFunction(() => /Render locally · On/.test(document.getElementById('rendBtn').textContent), null, { timeout: 15000 });
+      // no name typed: the computer is named after its kind
+      await page.locator('.modal button', { hasText: 'Connect another computer' }).click();
+      await page.waitForSelector('#connectBtn');
+      await page.locator('#connectBtn').click();
+      await page.waitForSelector('.modal .tabs', { timeout: 15000 });
+      const mine = (await web.get('/api/agents', AS_TESTER)).data;
+      const auto = mine.find((a) => a.name === 'Windows PC');
+      assert(auto, `an unnamed computer is called "Windows PC" (found: ${mine.map((a) => a.name).join(', ')})`);
+      for (const a of [auto, mine.find((x) => x.name === 'Typed PC')]) await web.del(`/api/agents/${a.id}`, AS_TESTER);
+      return 'name kept, Enter works, download started, auto name, connected by itself';
     } finally { await browser.close(); }
   });
 

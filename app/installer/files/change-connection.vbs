@@ -2,7 +2,7 @@
 Set fso = CreateObject("Scripting.FileSystemObject")
 Set sh = CreateObject("WScript.Shell")
 root = fso.GetParentFolderName(WScript.ScriptFullName)
-code = Trim(InputBox("Paste the connection code from the Studio website" & vbCrLf & "(Render computers > Connect a computer):", "SpeakSharp Render"))
+code = Trim(InputBox("Paste the connection code from the Studio website" & vbCrLf & "(Render locally > Connect this computer):", "SpeakSharp Render"))
 If code = "" Then WScript.Quit
 Set f = fso.CreateTextFile(root & "\pairing.txt", True)
 f.Write code

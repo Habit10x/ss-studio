@@ -76,7 +76,7 @@ if (flag('selftest')) {
   process.exit(r.ok ? 0 : 1);
 }
 if (!/^https?:\/\//.test(BASE) || !TOKEN) {
-  console.error('usage: node agent/agent.mjs --url https://your-studio --token ssa_... [--name "My PC"]\n(or set STUDIO_URL and AGENT_TOKEN). Create the token in the Studio: "Render computers" -> "Connect a computer".');
+  console.error('usage: node agent/agent.mjs --url https://your-studio --token ssa_... [--name "My PC"]\n(or set STUDIO_URL and AGENT_TOKEN). Create the token in the Studio: "Render locally" -> "Connect this computer".');
   process.exit(2);
 }
 // only one copy of the installed helper may run (a named pipe / socket is the lock; the system frees it if we crash)
@@ -295,7 +295,7 @@ let lastBeat = 0;
 let backoff = POLL_MS;
 let waitingFor = '';
 let mem = 'ok';
-const rejected = () => { console.error('The Studio rejected this token (revoked or wrong). Create a new one in "Render computers".'); process.exit(1); };
+const rejected = () => { console.error('The Studio rejected this token (revoked or wrong). Create a new one in "Render locally".'); process.exit(1); };
 const beat = async () => {
   try { checkVersion(await call('POST', '/api/agent/heartbeat', { json: { info: info() }, timeoutMs: 15_000 })); lastBeat = Date.now(); } catch (e) { if (e.status === 401) rejected(); }
 };

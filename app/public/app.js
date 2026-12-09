@@ -27,25 +27,40 @@ async function show(name) {
 $('#navT').addEventListener('click', () => show('template'));
 $('#navV').addEventListener('click', () => show('video'));
 $('#libBtn').addEventListener('click', () => library.open());
-const renderers = createRenderers();
+// header says whether one of your own computers is rendering for you
+const setRend = (s) => {
+  const on = s.mode !== 'server' && s.mine > 0;
+  $('#rendBtn .dot').classList.toggle('on', on);
+  $('#rendLabel').textContent = s.mode === 'server' ? 'Render locally' : `Render locally · ${on ? 'On' : 'Off'}`;
+};
+const refreshRend = () => get('/api/render-status').then(setRend).catch(() => {});
+const renderers = createRenderers({ onStatus: setRend });
 $('#rendBtn').addEventListener('click', () => renderers.open());
-// header shows how many computers are rendering for you
-const refreshRend = () => get('/api/render-status').then((s) => { $('#rendBtn').textContent = s.mode === 'server' ? 'Render computers' : `Render computers (${s.mine} of yours online)`; }).catch(() => {});
 refreshRend();
 setInterval(refreshRend, 10000);
 addEventListener('keydown', (e) => { if (e.key === 'Escape') library.close(); });
 
 const logout = async () => { await fetch('/api/auth/logout', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }); location.href = '/login'; };
 get('/api/auth/status').then((a) => {
-  if (!a.enabled) return;
+  if (!a.enabled || a.mode === 'users') return; // with accounts, Log out lives in the account menu
   const b = $('#logoutBtn');
   b.classList.remove('hidden');
   b.addEventListener('click', logout);
 }).catch(() => {});
 
-get('/api/health').then((h2) => {
-  $('#health').textContent = `engine ${h2.engineVersion} · ${h2.dependencies.playwright ? 'Chromium' : ''} · ${h2.ffmpeg.replace('ffmpeg version ', 'ffmpeg ').split(' ').slice(0, 2).join(' ')} · ${['127.0.0.1', 'localhost'].includes(location.hostname) ? 'local only' : 'hosted'}`;
-}).catch(() => { $('#health').textContent = 'server not reachable'; });
+// Server button: green dot when the server answers, grey dot when it does not (re-checked every 10 s, so a start-up blip heals itself).
+// Hover or click it for the engine details.
+const serverBtn = $('#serverBtn');
+const setServer = (info) => {
+  serverBtn.querySelector('.dot').classList.toggle('on', !!info);
+  serverBtn.title = info || 'Server not reachable. Checking again every 10 seconds.';
+};
+const refreshServer = () => get('/api/health').then((h2) => {
+  setServer(`Server connected: engine ${h2.engineVersion} · ${h2.dependencies.playwright ? 'Chromium' : ''} · ${h2.ffmpeg.replace('ffmpeg version ', 'ffmpeg ').split(' ').slice(0, 2).join(' ')} · ${['127.0.0.1', 'localhost'].includes(location.hostname) ? 'local only' : 'hosted'}`);
+}).catch(() => setServer(null));
+serverBtn.addEventListener('click', async () => { await refreshServer(); toast(serverBtn.title, serverBtn.querySelector('.dot').classList.contains('on') ? 'success' : 'error'); });
+refreshServer();
+setInterval(refreshServer, 10000);
 
 // who is using this browser decides which computers render this person's videos
 const showWho = () => { const b = $('#whoBtn'); b.textContent = `You: ${getPerson() || '(no name)'}`; b.classList.remove('hidden'); };
@@ -56,10 +71,11 @@ get('/api/auth/status').then(async (a) => {
     setPerson(a.user.username);
     if (a.user.mustChangePassword) { openForcedPassword(a.user, { logout }); return; } // only a first password so far: choose your own before anything else
     const b = $('#whoBtn');
-    b.textContent = `You: ${a.user.displayName}`;
-    b.title = 'Your account: change your password, log out' + (a.user.role === 'admin' ? ', manage the team' : '');
+    b.textContent = a.user.displayName;
+    b.classList.add('account-btn');
+    b.title = 'Your account';
     b.classList.remove('hidden');
-    b.addEventListener('click', () => openAccount(a.user, { logout }));
+    b.addEventListener('click', () => openAccount(a.user, { logout, anchor: b }));
     refreshRend();
     return start();
   }

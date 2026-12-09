@@ -10,7 +10,7 @@ if [ "$(id -u)" = "0" ]; then
 fi
 if [ ! -s "$CONFIG" ]; then
   if [ -z "$AGENT_CODE" ]; then
-    echo "First start: set AGENT_CODE to a connection code from the Studio (Render computers -> Connect a computer)." >&2
+    echo "First start: set AGENT_CODE to a connection code from the Studio (Render locally -> Connect this computer)." >&2
     exit 2
   fi
   node agent/setup.mjs --code "$AGENT_CODE" --config "$CONFIG"

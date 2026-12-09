@@ -22,9 +22,9 @@ On the server (Railway → Variables) set **`RENDER_MODE`**:
 
 Optional: `AGENT_LEASE_SECONDS` (default 90: a video whose computer goes silent this long goes back into the queue), `AGENT_ONLINE_SECONDS` (default 30), `MAX_OUTPUT_BYTES` (default 4 GB).
 
-## 2. Connect a computer
+## 2. Connect a computer (Render locally)
 
-In the website click **Render computers → Connect a computer**, give the computer a name and click **Create connection**. The site detects the computer you are on and shows the matching steps. The tabs **Windows | Mac | Other** are always there, because you may be setting up a different computer than the one you browse on.
+In the website click **Render locally** (top bar; it reads *On* when one of your computers is online) and then the big **Connect this computer** button. The computer is named automatically ("Windows PC", "Mac"...); to choose a name, open **Advanced** first. The site detects the computer you are on and shows three short steps for it (Windows: download, install, connected; Mac: one line for Terminal). The tabs **Windows | Mac | Other** are always there, because you may be setting up a different computer than the one you browse on. When the computer comes online the panel says **Connected** by itself. Mode, queue and hardware details are under **Advanced**.
 
 ### Windows: installer
 
@@ -78,11 +78,11 @@ Now click **Generate** as usual. The job shows **on <computer name>** and render
 
 For a team of, say, 5 to 10 people, each with their own laptop or PC (Windows or Mac), every person's videos render **only on that person's own computer**.
 
-* **Who you are.** The first time someone opens the website it asks **"Who are you?"** and keeps the name in that browser (the header then shows **You: Anna**; click it to change). Every video and every CSV batch you create is tagged with that name, and so is every computer you connect: *Connect a computer* needs a name first.
+* **Who you are.** The first time someone opens the website it asks **"Who are you?"** and keeps the name in that browser (the header then shows **You: Anna**; click it to change). Every video and every CSV batch you create is tagged with that name, and so is every computer you connect: *Render locally* needs your name first.
 * **Routing.** A computer only takes videos tagged with its owner's name. Names match without regard to capitals or extra spaces ("Anna" = " anna "). Your computer is never offered a colleague's video and never downloads a colleague's source video; their computer is the only one that does. This is tested with two simulated people, each with a real computer (see `suite-people`).
 * **When your computer is off.** In `RENDER_MODE=auto` the **server renders your video itself** (slower, but never stuck) while you have no computer online, and your computer takes over again when it is back. In `RENDER_MODE=agent` the video waits for your computer instead.
 * **Private to you.** Other people never see or use what is yours, and this is enforced by the server on every route, not only hidden in the page:
-  * your **computers** and connection codes (the *Render computers* panel and the "N of yours online" count show only yours; a teammate's computer does not appear at all);
+  * your **computers** and connection codes (the *Render locally* panel and its On/Off status show only yours; a teammate's computer does not appear at all);
   * your **videos and their downloads**, and the **queue figures** ("2 waiting, 1 rendering" counts only your own work, not the team's workload);
   * your uploaded **source videos** (they are not in anyone else's video list or library page, cannot be opened, downloaded, streamed or used for a video by anyone else, and uploading the same file as a colleague gives each of you your own copy);
   * your **CSV batches**.
@@ -155,4 +155,4 @@ The memory costs behind these decisions (about 350 MB per video plus 500 MB per 
 * `cannot reach the Studio`: wrong `STUDIO_URL` (use the exact https address) or no internet; it keeps retrying.
 * `FFmpeg was not found`: install FFmpeg and make sure `ffmpeg -version` works in the same terminal, or set `FFMPEG_PATH` / `FFPROBE_PATH`.
 * `Chromium is not available`: run `npx playwright install chromium` inside the `app` folder.
-* A video stays *queued*: in `agent` mode no computer is online (header shows `Render computers (0 online)`); connect one or set `RENDER_MODE=auto`.
+* A video stays *queued*: in `agent` mode no computer is online (header shows `Render locally · Off`); connect one or set `RENDER_MODE=auto`.

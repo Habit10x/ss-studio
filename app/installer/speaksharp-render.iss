@@ -87,7 +87,7 @@ procedure InitializeWizard;
 begin
   CodePage := CreateInputQueryPage(wpWelcome, 'Connect this computer',
     'Paste the connection code from your Studio website',
-    'On the website open "Render computers" and choose "Connect a computer". Copy the connection code and paste it below.' + #13#10#13#10 +
+    'On the website open "Render locally" and click "Connect this computer". Copy the connection code and paste it below.' + #13#10#13#10 +
     'Updating an existing installation? Leave it empty to keep the current connection.');
   CodePage.Add('Connection code:', False);
   CodePage.Edits[0].Text := ExpandConstant('{param:CODE|}');
@@ -134,7 +134,7 @@ begin
     end
     else if (Copy(C, 1, 5) <> 'ssc1.') or (Length(C) < 24) then
     begin
-      MsgBox('That does not look like a connection code. It starts with "ssc1." and is copied from the website under Render computers > Connect a computer.', mbError, MB_OK);
+      MsgBox('That does not look like a connection code. It starts with "ssc1." and is copied from the website under Render locally > Connect this computer.', mbError, MB_OK);
       Result := False;
     end;
   end;

@@ -28,7 +28,7 @@ MAJOR="$(sw_vers -productVersion | cut -d. -f1)"
 [ "$MAJOR" -ge 12 ] || die "macOS 12 or newer is required (this Mac has $(sw_vers -productVersion))."
 case "$CODE" in
   ssc1.*) ;;
-  *) die "Paste the connection code after the command. Get it on the website: Render computers > Connect a computer." ;;
+  *) die "Paste the connection code after the command. Get it on the website: Render locally > Connect this computer." ;;
 esac
 for tool in curl tar shasum; do command -v "$tool" >/dev/null 2>&1 || die "$tool was not found on this Mac."; done
 
