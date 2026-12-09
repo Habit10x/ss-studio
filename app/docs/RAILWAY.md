@@ -63,6 +63,21 @@ Both hostnames point at the **same** Railway service; the app tells them apart b
 
 ---
 
+## C. An account that is not connected to GitHub (Railway CLI)
+
+The CLI uploads your local `app` folder and Railway builds its Dockerfile; no GitHub link is needed. Use the same variables as option A.
+
+1. Install the CLI (`npm i -g @railway/cli`, or see Railway's docs) and run `railway login`; sign in as the **other** account (a browser opens). `railway whoami` shows who you are.
+2. From the `app` folder: `railway init` (create a new project), then `railway add --service speaksharp-studio` (an empty service).
+3. In the Railway dashboard, open the service: **Settings → Volumes → add a volume at `/data`**, and **Networking → Generate Domain**. (The CLI can do this too: `railway volume add --mount-path /data` and `railway domain`; check `railway --help` for your CLI version.)
+4. Set the variables from option A, for example:
+   `railway variables --set SINGLE_ORIGIN=1 --set TRUST_PROXY=1 --set COOKIE_SECURE=1 --set RENDER_CONCURRENCY=auto --set RENDER_MODE=auto --set STUDIO_ADMIN_USER=admin --set STUDIO_ADMIN_PASSWORD=<long password>`
+5. `railway up` uploads the folder and deploys it. Run it again after each change; `railway logs` shows the build and the app.
+
+Run every command inside `app`, not the repo root, so `railway.json` and the Dockerfile are found. Other ways without a GitHub link: build the image yourself, push it to Docker Hub or GitHub Container Registry, and choose **New → Docker Image** in Railway (add the volume and variables the same way); or push the repo to a GitHub account the other Railway account *can* log in with.
+
+---
+
 ## Sizing and cost
 
 * Each concurrent render needs about 1 CPU core and roughly 1–2 GB of memory (Chromium + FFmpeg). A 15-second video takes about a minute on a desktop CPU; a small cloud plan with 1 to 2 shared vCPUs takes several times longer (5 to 10 minutes was reported). Railway bills for resources used; check your plan's limits and current prices.

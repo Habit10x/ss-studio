@@ -22,7 +22,6 @@ DIRS.assets = path.join(DIRS.data, 'assets');
 DIRS.jobs = path.join(DIRS.data, 'jobs');
 DIRS.batches = path.join(DIRS.data, 'batches');
 DIRS.library = path.join(DIRS.data, 'library'); // catalogue caches and import reports of the shared library
-DIRS.library = path.join(DIRS.data, 'library'); // catalogue caches and import reports of the shared library
 
 export const BIN = {
   ffmpeg: process.env.FFMPEG_PATH || 'ffmpeg',
@@ -88,7 +87,6 @@ export const LIMITS = {
   maxAudioBytes: 200 * 1024 ** 2,
   maxImageBytes: 25 * 1024 ** 2,
   maxFontBytes: 10 * 1024 ** 2,
-  maxMotionBytes: 128 * 1024,
   maxMotionBytes: 128 * 1024,
   maxCsvBytes: 10 * 1024 ** 2,
   maxSourceSeconds: Number(process.env.MAX_SOURCE_SECONDS || 180),
