@@ -558,7 +558,7 @@ export async function start() {
   if (!IS_LOOPBACK_BIND && !auth.authEnabled()) throw new Error(`Refusing to listen on ${HOST} without a login. Set STUDIO_ADMIN_USER and STUDIO_ADMIN_PASSWORD (employee accounts) or STUDIO_PASSWORD (one shared password, at least 8 characters), or leave BIND_HOST unset to listen on this machine only.`);
   if (SINGLE_ORIGIN && SINGLE_PORT) throw new Error('Choose one: SINGLE_ORIGIN=1 (no domain of your own, one address) or SINGLE_PORT=1 (two hostnames).');
   if (SINGLE_ORIGIN && PUBLIC.composition) throw new Error('SINGLE_ORIGIN=1 serves the sandbox from the same address; do not set COMPOSITION_PUBLIC_URL.');
-  if (SINGLE_ORIGIN && !PUBLIC.admin) throw new Error('SINGLE_ORIGIN=1 needs PUBLIC_URL (your public https address). On Railway it is picked up from RAILWAY_PUBLIC_DOMAIN once you have generated a domain for the service.');
+  if (SINGLE_ORIGIN && !PUBLIC.admin) throw new Error('SINGLE_ORIGIN=1 needs PUBLIC_URL (your public https address). On Railway it is picked up from RAILWAY_PUBLIC_DOMAIN once you have generated a domain for the service; on Render from RENDER_EXTERNAL_URL.');
   if (SINGLE_PORT && !(PUBLIC.admin && PUBLIC.composition)) throw new Error('SINGLE_PORT=1 needs PUBLIC_URL and COMPOSITION_PUBLIC_URL (two hostnames that both point at this service).');
   if (PUBLIC.admin && !PUBLIC.composition && !SINGLE_ORIGIN) throw new Error('PUBLIC_URL is set but COMPOSITION_PUBLIC_URL is not. Template code must run on its own separate address; set both.');
   if (PUBLIC.admin && PUBLIC.composition && PUBLIC.admin.origin === PUBLIC.composition.origin) throw new Error('PUBLIC_URL and COMPOSITION_PUBLIC_URL must be different origins (for example studio.example.com and render.example.com).');

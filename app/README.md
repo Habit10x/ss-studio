@@ -76,6 +76,7 @@ app/
   docs/ENGINE_CONTRACT.md   what to give an AI that writes templates
   docs/DEPLOY.md            hosting with Docker, HTTPS and a login
   docs/RAILWAY.md           deploying on Railway (one port, two hostnames, a volume)
+  docs/RENDER.md            deploying on Render (render.yaml Blueprint at the repo root, a disk)
   Dockerfile, docker-compose.yml, Caddyfile, .env.example   hosted setup
 ```
 

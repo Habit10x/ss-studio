@@ -1,0 +1,35 @@
+# Render Blueprint for SpeakSharp Studio. See app/docs/RENDER.md.
+# New → Blueprint → pick this repo. Render builds app/Dockerfile and asks for the secret values marked sync: false.
+services:
+  - type: web
+    name: speaksharp-studio
+    runtime: docker
+    rootDir: app
+    dockerfilePath: ./Dockerfile
+    # Chromium + FFmpeg need roughly 2 vCPU / 4 GB for one render at a time. Check Render's plan page for the current
+    # sizes and prices; with RENDER_MODE=agent (all rendering on helper computers) a smaller plan is enough.
+    plan: pro
+    healthCheckPath: /healthz
+    autoDeploy: true
+    # Everything persistent (templates, assets, jobs, finished videos) lives in /data. Without a disk every deploy erases it.
+    disk:
+      name: studio-data
+      mountPath: /data
+      sizeGB: 20
+    envVars:
+      - key: SINGLE_ORIGIN
+        value: "1"
+      - key: PORT
+        value: "3000"
+      - key: TRUST_PROXY
+        value: "1"
+      - key: COOKIE_SECURE
+        value: "1"
+      - key: RENDER_CONCURRENCY
+        value: auto
+      - key: RENDER_MODE
+        value: auto
+      - key: STUDIO_ADMIN_USER
+        sync: false
+      - key: STUDIO_ADMIN_PASSWORD
+        sync: false
